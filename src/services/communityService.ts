@@ -481,6 +481,59 @@ export async function fetchFollowingIds(userId: string): Promise<string[]> {
   }
 }
 
+export type FollowUserResult = 'following' | 'requested';
+
+export async function followUser(targetUserId: string): Promise<FollowUserResult> {
+  ensureSupabaseConfigured();
+  if (!targetUserId) {
+    throw new Error('Invalid user.');
+  }
+
+  try {
+    const { data, error } = await supabase.rpc('follow_user', {
+      p_target: targetUserId,
+    });
+
+    if (error) {
+      throw new Error(error.message || 'Could not follow user.');
+    }
+
+    const raw =
+      typeof data === 'string'
+        ? data
+        : Array.isArray(data)
+        ? String(data[0]?.status ?? data[0] ?? '')
+        : typeof data === 'object' && data !== null
+        ? String((data as any).status ?? (data as any).follow_user ?? '')
+        : '';
+
+    return raw.toLowerCase() === 'requested' ? 'requested' : 'following';
+  } catch (err: any) {
+    console.error('Error calling follow_user:', err);
+    throw err instanceof Error ? err : new Error('Could not follow user.');
+  }
+}
+
+export async function unfollowUser(targetUserId: string): Promise<void> {
+  ensureSupabaseConfigured();
+  if (!targetUserId) {
+    throw new Error('Invalid user.');
+  }
+
+  try {
+    const { error } = await supabase.rpc('unfollow_user', {
+      p_target: targetUserId,
+    });
+
+    if (error) {
+      throw new Error(error.message || 'Could not unfollow user.');
+    }
+  } catch (err: any) {
+    console.error('Error calling unfollow_user:', err);
+    throw err instanceof Error ? err : new Error('Could not unfollow user.');
+  }
+}
+
 export async function toggleFollowUser(params: {
   followerId: string;
   followingId: string;
@@ -490,51 +543,13 @@ export async function toggleFollowUser(params: {
   const { followerId, followingId, currentlyFollowing } = params;
   if (followerId === followingId) return false;
 
-  const runToggle = async (cfg: FollowConfig) => {
-    if (currentlyFollowing) {
-      return supabase
-        .from(cfg.table)
-        .delete()
-        .eq(cfg.followerCol, followerId)
-        .eq(cfg.followingCol, followingId);
-    }
-    return supabase
-      .from(cfg.table)
-      .insert([{ [cfg.followerCol]: followerId, [cfg.followingCol]: followingId }]);
-  };
-
-  try {
-    const activeConfig: FollowConfig = cachedFollowConfig || {
-      table: 'user_follows',
-      followerCol: 'follower_id',
-      followingCol: 'following_id',
-    };
-
-    let { error } = await runToggle(activeConfig);
-
-    if (error && isMissingRelationOrColumnError(error)) {
-      const detected = await detectFollowConfig(true);
-      if (
-        detected.table !== activeConfig.table ||
-        detected.followerCol !== activeConfig.followerCol ||
-        detected.followingCol !== activeConfig.followingCol
-      ) {
-        const retryRes = await runToggle(detected);
-        error = retryRes.error;
-      }
-    }
-
-    if (error) {
-      throw new Error(
-        error.message || (currentlyFollowing ? 'Could not unfollow user.' : 'Could not follow user.')
-      );
-    }
-
-    return !currentlyFollowing;
-  } catch (err: any) {
-    console.error('Error toggling follow:', err);
-    throw new Error(err?.message || 'Could not update follow status.');
+  if (currentlyFollowing) {
+    await unfollowUser(followingId);
+    return false;
   }
+
+  const status = await followUser(followingId);
+  return status === 'following';
 }
 
 async function hydratePosts(rawRows: any[], currentUserId: string): Promise<CommunityPost[]> {

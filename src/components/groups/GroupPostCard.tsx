@@ -12,6 +12,7 @@ import {
   updateGroupPost,
 } from '../../services/groupsService';
 import { GroupReportTarget } from './GroupReportModal';
+import { Avatar } from '../common/Avatar';
 
 interface GroupPostCardProps {
   post: GroupPost;
@@ -28,30 +29,16 @@ const AuthorBadge: React.FC<{ author: GroupAuthor; size?: 'md' | 'sm' }> = ({
   author,
   size = 'md',
 }) => {
-  const [imgFailed, setImgFailed] = useState(false);
   const label = author.displayName || author.username || 'Explorer';
-  const initial = (label.trim().charAt(0) || 'E').toUpperCase();
   const hasProfile = Boolean(author.username && author.username.trim());
-  const avatarClass = size === 'sm' ? 'w-7 h-7 text-[11px]' : 'w-8 h-8 text-xs';
 
   const inner = (
     <>
-      {author.avatarUrl && !imgFailed ? (
-        <img
-          src={author.avatarUrl}
-          alt={label}
-          referrerPolicy="no-referrer"
-          onError={() => setImgFailed(true)}
-          className={`${avatarClass} rounded-full object-cover shrink-0 bg-surface-container`}
-        />
-      ) : (
-        <span
-          aria-hidden="true"
-          className={`${avatarClass} rounded-full bg-primary-container text-on-primary-container font-bold flex items-center justify-center shrink-0 select-none`}
-        >
-          {initial}
-        </span>
-      )}
+      <Avatar
+        src={author.avatarUrl}
+        name={label}
+        size={size === 'sm' ? 'xs' : 'sm'}
+      />
       <span className="font-label-md text-xs sm:text-sm text-on-surface font-semibold truncate">
         {label}
       </span>

@@ -12,10 +12,13 @@ import {
   leaveGroup,
   listGroups,
 } from '../services/groupsService';
+import { Avatar } from '../components/common/Avatar';
+import { useTour } from '../contexts/TourContext';
 
 export const SettingsPage: React.FC = () => {
   const navigate = useNavigate();
   const { currentUser, userProfile, setAuthModalOpen, saveOnboardingPreferences, updateUserProfile } = useAuth();
+  const { startReplayTour } = useTour();
   const [darkMode, setDarkMode] = useState(false);
   const [language, setLanguage] = useState('English');
   const [offlineDownloaded, setOfflineDownloaded] = useState(true);
@@ -23,6 +26,7 @@ export const SettingsPage: React.FC = () => {
   const [publicProfile, setPublicProfile] = useState<boolean>(userProfile?.isPublic ?? true);
   const [savingPublicProfile, setSavingPublicProfile] = useState(false);
   const [publicProfileError, setPublicProfileError] = useState<string | null>(null);
+  const [confirmPrivacyTarget, setConfirmPrivacyTarget] = useState<'private' | 'public' | null>(null);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [showDeleteCareModal, setShowDeleteCareModal] = useState(false);
   const [deletingCareData, setDeletingCareData] = useState(false);
@@ -296,6 +300,30 @@ export const SettingsPage: React.FC = () => {
             <option>日本語</option>
           </select>
         </div>
+
+        {/* Guided Tour */}
+        <div className="flex items-center justify-between gap-3 py-1 border-t border-outline-variant/20 pt-2">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <div className="w-9 h-9 rounded-full bg-surface-container flex items-center justify-center text-primary shrink-0">
+              <span className="material-symbols-outlined text-[20px]">explore</span>
+            </div>
+            <div className="min-w-0">
+              <p className="font-label-md text-label-md font-semibold text-on-surface">
+                App tour
+              </p>
+              <p className="font-body-sm text-body-sm text-on-surface-variant">
+                See the quick walkthrough of WildDex again
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={startReplayTour}
+            className="px-3.5 py-1.5 min-h-[38px] rounded-full bg-secondary-container text-on-secondary-container font-label-sm text-label-sm font-semibold hover:opacity-95 shrink-0 transition-opacity"
+          >
+            Replay tour
+          </button>
+        </div>
       </div>
 
       {/* Offline & Storage Management */}
@@ -372,50 +400,40 @@ export const SettingsPage: React.FC = () => {
           </button>
         </div>
 
-        {/* Public Profile */}
+        {/* Private account */}
         <div className="flex flex-col gap-2 py-1 border-t border-outline-variant/20 pt-2">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0 flex-1">
               <div className="w-9 h-9 rounded-full bg-surface-container flex items-center justify-center text-on-surface-variant shrink-0">
-                <span className="material-symbols-outlined text-[20px]">visibility</span>
+                <span className="material-symbols-outlined text-[20px]">lock</span>
               </div>
               <div className="min-w-0">
                 <p className="font-label-md text-label-md font-semibold text-on-surface">
-                  Public Profile
+                  Private account
                 </p>
                 <p className="font-body-sm text-body-sm text-on-surface-variant">
-                  Public profiles show your bio, counts, posts and collection to everyone signed in.
+                  When your account is private, people must send a request, and only approved followers can see your posts.
                 </p>
               </div>
             </div>
             <button
               type="button"
+              role="switch"
+              aria-checked={!publicProfile}
               disabled={savingPublicProfile}
-              aria-label="Toggle public profile"
-              onClick={async () => {
+              aria-label="Private account"
+              onClick={() => {
                 if (savingPublicProfile) return;
-                const previous = publicProfile;
-                const next = !previous;
-                setPublicProfile(next);
-                setPublicProfileError(null);
-                setSavingPublicProfile(true);
-                try {
-                  if (currentUser) {
-                    await updateUserProfile({ isPublic: next });
-                  }
-                  showToast(next ? 'Profile is now public' : 'Profile set to private');
-                } catch (err: any) {
-                  setPublicProfile(previous);
-                  const msg = err?.message || 'Could not update profile visibility.';
-                  setPublicProfileError(msg);
-                  showToast(msg);
-                } finally {
-                  setSavingPublicProfile(false);
+                if (!currentUser) {
+                  setAuthModalOpen(true);
+                  return;
                 }
+                setPublicProfileError(null);
+                setConfirmPrivacyTarget(publicProfile ? 'private' : 'public');
               }}
-              className={`w-12 h-7 rounded-full p-1 transition-colors shrink-0 disabled:opacity-60 ${publicProfile ? 'bg-primary' : 'bg-surface-container-high'}`}
+              className={`w-12 h-7 rounded-full p-1 transition-colors shrink-0 disabled:opacity-60 ${!publicProfile ? 'bg-primary' : 'bg-surface-container-high'}`}
             >
-              <div className={`w-5 h-5 rounded-full bg-white transition-transform ${publicProfile ? 'translate-x-5' : 'translate-x-0'}`}></div>
+              <div className={`w-5 h-5 rounded-full bg-white transition-transform ${!publicProfile ? 'translate-x-5' : 'translate-x-0'}`}></div>
             </button>
           </div>
           {publicProfileError && (
@@ -535,17 +553,14 @@ export const SettingsPage: React.FC = () => {
 
           return (
             <div className="flex flex-wrap sm:flex-nowrap items-center gap-3.5 p-3 rounded-2xl bg-surface-container">
-              {avatarUrl ? (
-                <img
-                  src={avatarUrl}
-                  alt={displayName}
-                  className="w-12 h-12 rounded-full object-cover ring-2 ring-primary-fixed shadow-sm shrink-0"
-                />
-              ) : (
-                <div className="w-12 h-12 rounded-full bg-primary-container text-on-primary-container flex items-center justify-center font-bold text-base ring-2 ring-primary-fixed shrink-0">
-                  {displayName.charAt(0).toUpperCase()}
-                </div>
-              )}
+              <Avatar
+                src={avatarUrl}
+                name={displayName}
+                alt={displayName}
+                size="lg"
+                ring
+                className="shadow-sm"
+              />
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-1.5">
                   <p className="font-label-lg font-bold text-on-surface truncate">{displayName}</p>
@@ -883,6 +898,97 @@ export const SettingsPage: React.FC = () => {
                   </span>
                 )}
                 <span>{deletingGroupData ? 'Deleting...' : 'Delete'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Private Account Confirmation Modal */}
+      {confirmPrivacyTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => {
+            if (!savingPublicProfile) setConfirmPrivacyTarget(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={
+              confirmPrivacyTarget === 'private'
+                ? 'Switch to private account'
+                : 'Switch to public account'
+            }
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl bg-surface-container p-6 shadow-2xl flex flex-col gap-4 text-center border border-outline-variant/30"
+          >
+            <div className="w-14 h-14 rounded-full bg-primary/15 text-primary flex items-center justify-center mx-auto">
+              <span className="material-symbols-outlined text-[28px]">
+                {confirmPrivacyTarget === 'private' ? 'lock' : 'public'}
+              </span>
+            </div>
+            <div>
+              <h3 className="font-headline-sm text-headline-sm text-on-surface">
+                {confirmPrivacyTarget === 'private'
+                  ? 'Switch to private account?'
+                  : 'Switch to public account?'}
+              </h3>
+              <p className="font-body-sm text-body-sm text-on-surface-variant mt-1">
+                {confirmPrivacyTarget === 'private'
+                  ? 'When your account is private, people must send a request, and only approved followers can see your posts.'
+                  : 'Anyone will be able to see your posts and follow you without approval. Anyone waiting for approval will be accepted.'}
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={savingPublicProfile}
+                onClick={() => setConfirmPrivacyTarget(null)}
+                className="flex-1 h-11 rounded-full bg-surface-container-high text-on-surface font-label-md text-label-md font-semibold disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingPublicProfile}
+                onClick={async () => {
+                  if (savingPublicProfile) return;
+                  const previous = publicProfile;
+                  const nextIsPublic = confirmPrivacyTarget === 'public';
+                  setPublicProfile(nextIsPublic);
+                  setPublicProfileError(null);
+                  setSavingPublicProfile(true);
+                  try {
+                    if (currentUser) {
+                      await updateUserProfile({ isPublic: nextIsPublic });
+                    }
+                    setConfirmPrivacyTarget(null);
+                    showToast(
+                      nextIsPublic ? 'Account is now public' : 'Account set to private'
+                    );
+                  } catch (err: any) {
+                    setPublicProfile(previous);
+                    const msg = err?.message || 'Could not update account privacy.';
+                    setPublicProfileError(msg);
+                    setConfirmPrivacyTarget(null);
+                    showToast(msg);
+                  } finally {
+                    setSavingPublicProfile(false);
+                  }
+                }}
+                className="flex-1 h-11 rounded-full bg-primary text-on-primary font-label-md text-label-md font-bold disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
+              >
+                {savingPublicProfile && (
+                  <span className="material-symbols-outlined text-[18px] animate-spin">
+                    progress_activity
+                  </span>
+                )}
+                <span>
+                  {confirmPrivacyTarget === 'private'
+                    ? 'Make private'
+                    : 'Make public'}
+                </span>
               </button>
             </div>
           </div>

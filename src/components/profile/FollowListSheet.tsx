@@ -4,9 +4,18 @@ import {
   FollowListKind,
   FollowListUser,
   fetchFollowList,
+  followUser,
   removeFollower,
-  toggleFollowUser,
+  unfollowUser,
 } from '../../services/publicProfileService';
+import { Avatar } from '../common/Avatar';
+import { FollowRequestsListView } from '../notifications/FollowRequestsListView';
+import {
+  FollowRequestItem,
+  emitNotificationsRefresh,
+  listFollowRequests,
+  respondFollowRequest,
+} from '../../services/notificationsService';
 
 export interface FollowCountsDelta {
   followersDelta?: number;
@@ -21,12 +30,16 @@ interface FollowListSheetProps {
   currentUserId?: string;
   isOwner: boolean;
   isPublic: boolean;
+  canView?: boolean;
   followersCount?: number;
   followingCount?: number;
   onClose: () => void;
   onRequireAuth?: () => void;
   onCountsDelta?: (delta: FollowCountsDelta) => void;
-  onViewerFollowTargetChange?: (targetId: string, nowFollowing: boolean) => void;
+  onViewerFollowTargetChange?: (
+    targetId: string,
+    state: { iFollow: boolean; requested: boolean }
+  ) => void;
 }
 
 export const FollowListSheet: React.FC<FollowListSheetProps> = ({
@@ -37,6 +50,7 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
   currentUserId,
   isOwner,
   isPublic,
+  canView,
   followersCount,
   followingCount,
   onClose,
@@ -57,12 +71,31 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
   const [confirmRemoveUser, setConfirmRemoveUser] = useState<FollowListUser | null>(null);
   const [removingBusy, setRemovingBusy] = useState(false);
 
+  const [confirmUnfollowUser, setConfirmUnfollowUser] = useState<{
+    user: FollowListUser;
+    mode: 'unfollow' | 'cancel_request';
+  } | null>(null);
+
+  const [followRequests, setFollowRequests] = useState<FollowRequestItem[]>([]);
+  const [requestsLoading, setRequestsLoading] = useState(false);
+  const [requestsError, setRequestsError] = useState<string | null>(null);
+  const [showRequestsView, setShowRequestsView] = useState(false);
+  const [requestBusyIds, setRequestBusyIds] = useState<Record<string, boolean>>({});
+  const [requestActionError, setRequestActionError] = useState<string | null>(null);
+  const [requestToast, setRequestToast] = useState<string | null>(null);
+
+  const viewerCanSee = canView !== undefined ? canView : isPublic;
+
   useEffect(() => {
     if (open) {
       setActiveTab(initialTab);
       setSearchQuery('');
       setActionError(null);
       setConfirmRemoveUser(null);
+      setConfirmUnfollowUser(null);
+      setShowRequestsView(false);
+      setRequestActionError(null);
+      setRequestToast(null);
     }
   }, [open, initialTab, targetUserId]);
 
@@ -70,7 +103,9 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
     if (!open) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (confirmRemoveUser && !removingBusy) {
+        if (confirmUnfollowUser) {
+          setConfirmUnfollowUser(null);
+        } else if (confirmRemoveUser && !removingBusy) {
           setConfirmRemoveUser(null);
         } else {
           onClose();
@@ -79,13 +114,13 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, confirmRemoveUser, removingBusy, onClose]);
+  }, [open, confirmRemoveUser, confirmUnfollowUser, removingBusy, onClose]);
 
   const loadList = useCallback(
     async (kind: FollowListKind) => {
       if (!open || !targetUserId) return;
 
-      if (!isPublic && !isOwner) {
+      if (!viewerCanSee && !isOwner) {
         setPrivateBlocked(true);
         setUsers([]);
         setLoading(false);
@@ -118,14 +153,41 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
         setLoading(false);
       }
     },
-    [open, targetUserId, isPublic, isOwner, currentUserId]
+    [open, targetUserId, viewerCanSee, isOwner, currentUserId]
   );
+
+  const loadPendingRequests = useCallback(async () => {
+    if (!open || !isOwner || isPublic || !currentUserId) {
+      setFollowRequests([]);
+      setRequestsLoading(false);
+      setRequestsError(null);
+      return;
+    }
+
+    setRequestsLoading(true);
+    setRequestsError(null);
+    try {
+      const list = await listFollowRequests();
+      setFollowRequests(list);
+    } catch (err: any) {
+      setRequestsError(err?.message || 'Could not load follow requests.');
+      setFollowRequests([]);
+    } finally {
+      setRequestsLoading(false);
+    }
+  }, [open, isOwner, isPublic, currentUserId]);
 
   useEffect(() => {
     if (open) {
       loadList(activeTab);
     }
   }, [open, activeTab, loadList]);
+
+  useEffect(() => {
+    if (open) {
+      loadPendingRequests();
+    }
+  }, [open, loadPendingRequests]);
 
   const filteredUsers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -137,7 +199,7 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
     );
   }, [users, searchQuery]);
 
-  const handleToggleFollow = async (row: FollowListUser) => {
+  const handleFollowRow = async (row: FollowListUser) => {
     if (busyUserIds[row.id]) return;
     if (!currentUserId) {
       onRequireAuth?.();
@@ -145,44 +207,81 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
     }
     if (row.id === currentUserId) return;
 
-    const currentlyFollowing = row.iFollow;
-    const optimisticNext = !currentlyFollowing;
-
     setActionError(null);
     setBusyUserIds((prev) => ({ ...prev, [row.id]: true }));
 
-    // Optimistic row update
-    setUsers((prev) =>
-      prev.map((u) => (u.id === row.id ? { ...u, iFollow: optimisticNext } : u))
-    );
+    try {
+      const result = await followUser(row.id);
+      const nowFollowing = result === 'following';
+      const nowRequested = result === 'requested';
 
-    // Optimistic count update if editing own list
-    if (isOwner) {
-      onCountsDelta?.({ followingDelta: optimisticNext ? 1 : -1 });
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === row.id
+            ? { ...u, iFollow: nowFollowing, requested: nowRequested }
+            : u
+        )
+      );
+
+      if (isOwner && nowFollowing) {
+        onCountsDelta?.({ followingDelta: 1 });
+      }
+      onViewerFollowTargetChange?.(row.id, {
+        iFollow: nowFollowing,
+        requested: nowRequested,
+      });
+    } catch (err: any) {
+      setActionError(err?.message || 'Could not follow user.');
+    } finally {
+      setBusyUserIds((prev) => {
+        const next = { ...prev };
+        delete next[row.id];
+        return next;
+      });
     }
-    onViewerFollowTargetChange?.(row.id, optimisticNext);
+  };
+
+  const handleConfirmUnfollowOrCancel = async () => {
+    if (!confirmUnfollowUser) return;
+    const { user: row, mode } = confirmUnfollowUser;
+    if (busyUserIds[row.id] || !currentUserId) return;
+
+    const prevFollowing = row.iFollow;
+    const prevRequested = row.requested;
+
+    setConfirmUnfollowUser(null);
+    setActionError(null);
+    setBusyUserIds((prev) => ({ ...prev, [row.id]: true }));
+
+    // Optimistic update
+    setUsers((prev) =>
+      prev.map((u) =>
+        u.id === row.id ? { ...u, iFollow: false, requested: false } : u
+      )
+    );
+    if (isOwner && mode === 'unfollow' && prevFollowing) {
+      onCountsDelta?.({ followingDelta: -1 });
+    }
+    onViewerFollowTargetChange?.(row.id, { iFollow: false, requested: false });
 
     try {
-      const nextState = await toggleFollowUser({
-        followerId: currentUserId,
-        followingId: row.id,
-        currentlyFollowing,
-      });
-
-      if (nextState !== optimisticNext) {
-        setUsers((prev) =>
-          prev.map((u) => (u.id === row.id ? { ...u, iFollow: nextState } : u))
-        );
-      }
+      await unfollowUser(row.id);
     } catch (err: any) {
-      // Roll back optimistic state and counts on error
+      // Roll back on failure
       setUsers((prev) =>
-        prev.map((u) => (u.id === row.id ? { ...u, iFollow: currentlyFollowing } : u))
+        prev.map((u) =>
+          u.id === row.id
+            ? { ...u, iFollow: prevFollowing, requested: prevRequested }
+            : u
+        )
       );
-      if (isOwner) {
-        onCountsDelta?.({ followingDelta: optimisticNext ? -1 : 1 });
+      if (isOwner && mode === 'unfollow' && prevFollowing) {
+        onCountsDelta?.({ followingDelta: 1 });
       }
-      onViewerFollowTargetChange?.(row.id, currentlyFollowing);
+      onViewerFollowTargetChange?.(row.id, {
+        iFollow: prevFollowing,
+        requested: prevRequested,
+      });
       setActionError(err?.message || 'Could not update follow status.');
     } finally {
       setBusyUserIds((prev) => {
@@ -191,6 +290,25 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
         return next;
       });
     }
+  };
+
+  const handleRowButtonClick = (row: FollowListUser) => {
+    if (busyUserIds[row.id]) return;
+    if (!currentUserId) {
+      onRequireAuth?.();
+      return;
+    }
+    if (row.id === currentUserId) return;
+
+    if (row.iFollow) {
+      setConfirmUnfollowUser({ user: row, mode: 'unfollow' });
+      return;
+    }
+    if (row.requested) {
+      setConfirmUnfollowUser({ user: row, mode: 'cancel_request' });
+      return;
+    }
+    handleFollowRow(row);
   };
 
   const handleConfirmRemove = async () => {
@@ -218,9 +336,51 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
     }
   };
 
+  const handleRespondToRequest = async (
+    req: FollowRequestItem,
+    accept: boolean
+  ) => {
+    if (!req.requesterId || requestBusyIds[req.requesterId]) return;
+
+    const prevRequests = followRequests;
+    setRequestActionError(null);
+    setRequestBusyIds((prev) => ({ ...prev, [req.requesterId]: true }));
+
+    setFollowRequests((prev) =>
+      prev.filter((r) => r.requesterId !== req.requesterId)
+    );
+    if (accept) {
+      onCountsDelta?.({ followersDelta: 1 });
+    }
+
+    try {
+      await respondFollowRequest(req.requesterId, accept);
+      const msg = accept
+        ? `${req.username} is now following you`
+        : 'Request deleted';
+      setRequestToast(msg);
+      emitNotificationsRefresh();
+      if (accept && activeTab === 'followers') {
+        loadList('followers');
+      }
+    } catch (err: any) {
+      setFollowRequests(prevRequests);
+      if (accept) {
+        onCountsDelta?.({ followersDelta: -1 });
+      }
+      setRequestActionError(err?.message || 'Could not update follow request.');
+    } finally {
+      setRequestBusyIds((prev) => {
+        const next = { ...prev };
+        delete next[req.requesterId];
+        return next;
+      });
+    }
+  };
+
   if (!open) return null;
 
-  const isPrivateView = (!isPublic && !isOwner) || privateBlocked;
+  const isPrivateView = (!viewerCanSee && !isOwner) || privateBlocked;
 
   return (
     <div
@@ -229,7 +389,9 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
       aria-modal="true"
       aria-label={`${targetUsername} followers and following`}
       onClick={() => {
-        if (confirmRemoveUser && !removingBusy) {
+        if (confirmUnfollowUser) {
+          setConfirmUnfollowUser(null);
+        } else if (confirmRemoveUser && !removingBusy) {
           setConfirmRemoveUser(null);
         } else if (!removingBusy) {
           onClose();
@@ -273,7 +435,7 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
             }`}
           >
             Followers
-            {typeof followersCount === 'number' && !isPrivateView ? ` (${followersCount})` : ''}
+            {typeof followersCount === 'number' ? ` (${followersCount})` : ''}
           </button>
           <button
             type="button"
@@ -285,25 +447,63 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
             }`}
           >
             Following
-            {typeof followingCount === 'number' && !isPrivateView ? ` (${followingCount})` : ''}
+            {typeof followingCount === 'number' ? ` (${followingCount})` : ''}
           </button>
         </div>
 
         {/* Private profile guard */}
-        {isPrivateView ? (
+        {showRequestsView ? (
+          <div className="flex-1 overflow-y-auto px-4 py-3 min-h-[280px]">
+            <FollowRequestsListView
+              requests={followRequests}
+              loading={requestsLoading}
+              error={requestsError}
+              busyIds={requestBusyIds}
+              actionError={requestActionError}
+              statusMessage={requestToast}
+              onRetry={loadPendingRequests}
+              onConfirm={(req) => handleRespondToRequest(req, true)}
+              onDelete={(req) => handleRespondToRequest(req, false)}
+              onBack={() => setShowRequestsView(false)}
+              onNavigateProfile={onClose}
+            />
+          </div>
+        ) : isPrivateView ? (
           <div className="p-8 text-center flex flex-col items-center justify-center gap-2.5">
             <span className="material-symbols-outlined text-[36px] text-on-surface-variant">
               lock
             </span>
             <p className="font-headline-sm text-headline-sm text-on-surface font-bold">
-              This profile is private
+              This account is private
             </p>
             <p className="font-body-sm text-body-sm text-on-surface-variant max-w-xs">
-              Only the owner can view followers and following lists on a private profile.
+              Follow to see their posts and collection
             </p>
           </div>
         ) : (
           <>
+            {/* Own Private Profile Pending Follow Requests Link */}
+            {isOwner && !isPublic && followRequests.length > 0 && (
+              <div className="px-4 pt-2.5 pb-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRequestToast(null);
+                    setRequestActionError(null);
+                    setShowRequestsView(true);
+                  }}
+                  className="w-full px-3.5 py-2 rounded-2xl bg-primary/10 hover:bg-primary/15 border border-primary/20 flex items-center justify-between gap-2 transition-colors text-left"
+                >
+                  <span className="font-label-md text-xs font-bold text-primary">
+                    Follow requests ({followRequests.length})
+                  </span>
+                  <span className="material-symbols-outlined text-[18px] text-primary">
+                    chevron_right
+                  </span>
+                </button>
+              </div>
+            )}
+
             {/* Search box */}
             <div className="px-4 py-3 border-b border-outline-variant/15">
               <div className="relative flex items-center">
@@ -382,16 +582,16 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
                 </div>
               ) : (
                 filteredUsers.map((row) => {
-                  const initial = (row.username || row.displayName || 'E')
-                    .charAt(0)
-                    .toUpperCase();
                   const isSelfRow = Boolean(currentUserId && currentUserId === row.id);
                   const isBusy = Boolean(busyUserIds[row.id]);
                   const followLabel = row.iFollow
                     ? 'Following'
+                    : row.requested
+                    ? 'Requested'
                     : row.followsMe
                     ? 'Follow back'
                     : 'Follow';
+                  const isOutline = row.iFollow || row.requested;
 
                   return (
                     <div
@@ -403,17 +603,13 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
                         onClick={onClose}
                         className="flex items-center gap-3 min-w-0 flex-1 group"
                       >
-                        {row.avatarUrl ? (
-                          <img
-                            src={row.avatarUrl}
-                            alt={row.username}
-                            className="w-11 h-11 rounded-full object-cover ring-2 ring-primary-fixed shrink-0"
-                          />
-                        ) : (
-                          <div className="w-11 h-11 rounded-full bg-primary-container text-on-primary-container flex items-center justify-center font-bold text-base shrink-0">
-                            {initial}
-                          </div>
-                        )}
+                        <Avatar
+                          src={row.avatarUrl}
+                          name={row.displayName || row.username}
+                          alt={row.username}
+                          className="w-11 h-11 text-base"
+                          ring
+                        />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="font-label-md text-label-md font-bold text-on-surface truncate group-hover:text-primary transition-colors">
@@ -439,10 +635,10 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
                           <button
                             type="button"
                             disabled={isBusy}
-                            onClick={() => handleToggleFollow(row)}
+                            onClick={() => handleRowButtonClick(row)}
                             className={`px-3.5 py-1.5 rounded-full font-label-sm text-xs font-semibold transition-colors disabled:opacity-60 ${
-                              row.iFollow
-                                ? 'bg-surface-container text-on-surface hover:bg-surface-container-high'
+                              isOutline
+                                ? 'bg-transparent text-on-surface border border-outline-variant/60 hover:bg-surface-container'
                                 : 'bg-primary text-on-primary hover:opacity-95'
                             }`}
                           >
@@ -466,6 +662,55 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
               )}
             </div>
           </>
+        )}
+
+        {/* Confirm Unfollow / Cancel Follow Request Dialog */}
+        {confirmUnfollowUser && (
+          <div
+            className="absolute inset-0 z-10 bg-black/50 backdrop-blur-[1px] flex items-center justify-center p-4"
+            role="alertdialog"
+            aria-modal="true"
+            aria-label={
+              confirmUnfollowUser.mode === 'cancel_request'
+                ? 'Cancel follow request'
+                : 'Unfollow user'
+            }
+            onClick={() => setConfirmUnfollowUser(null)}
+          >
+            <div
+              className="w-full max-w-xs rounded-2xl bg-surface-container-lowest border border-outline-variant/30 p-5 shadow-xl space-y-3 text-center"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <h3 className="font-headline-sm text-base font-bold text-on-surface">
+                {confirmUnfollowUser.mode === 'cancel_request'
+                  ? 'Cancel follow request?'
+                  : `Unfollow ${confirmUnfollowUser.user.username}?`}
+              </h3>
+              <p className="font-body-sm text-xs text-on-surface-variant">
+                {confirmUnfollowUser.mode === 'cancel_request'
+                  ? `Cancel your pending follow request to ${confirmUnfollowUser.user.username}?`
+                  : `You will no longer see ${confirmUnfollowUser.user.username}'s follower-only posts.`}
+              </p>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setConfirmUnfollowUser(null)}
+                  className="flex-1 py-2 rounded-full bg-surface-container text-on-surface font-label-sm text-xs font-semibold hover:bg-surface-container-high transition-colors"
+                >
+                  Keep
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmUnfollowOrCancel}
+                  className="flex-1 py-2 rounded-full bg-error text-on-error font-label-sm text-xs font-semibold hover:opacity-95 transition-opacity"
+                >
+                  {confirmUnfollowUser.mode === 'cancel_request'
+                    ? 'Cancel request'
+                    : 'Unfollow'}
+                </button>
+              </div>
+            </div>
+          </div>
         )}
 
         {/* Confirm Remove Follower Dialog */}

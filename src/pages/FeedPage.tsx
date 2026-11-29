@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { FindPeopleBox } from '../components/common/FindPeopleBox';
+import { Avatar } from '../components/common/Avatar';
 import { CollectionItem, getSupabaseUserCollection } from '../services/supabaseCollectionService';
 import {
   AlbumInviteResult,
@@ -28,11 +29,12 @@ import {
   fetchFollowedStories24h,
   fetchFollowingIds,
   fetchPostComments,
+  followUser,
   formatRelativeTime,
   reportCommunityPost,
   resolveAreaInfo,
-  toggleFollowUser,
   togglePostLike,
+  unfollowUser,
 } from '../services/communityService';
 import {
   AskQuestion,
@@ -47,35 +49,6 @@ const REPORT_REASONS = [
   'Harassment or unsafe content',
 ];
 
-const AvatarBadge: React.FC<{
-  avatarUrl?: string;
-  name: string;
-  sizeClass?: string;
-  textClass?: string;
-}> = ({ avatarUrl, name, sizeClass = 'w-10 h-10', textClass = 'text-sm' }) => {
-  const [imgFailed, setImgFailed] = useState(false);
-  const initial = (name.trim().charAt(0) || 'E').toUpperCase();
-
-  if (avatarUrl && !imgFailed) {
-    return (
-      <img
-        src={avatarUrl}
-        alt={name}
-        onError={() => setImgFailed(true)}
-        className={`${sizeClass} rounded-full object-cover shrink-0 bg-surface-container`}
-      />
-    );
-  }
-
-  return (
-    <div
-      aria-label={name}
-      className={`${sizeClass} rounded-full bg-primary-container text-on-primary-container font-bold flex items-center justify-center shrink-0 select-none ${textClass}`}
-    >
-      {initial}
-    </div>
-  );
-};
 
 export const FeedPage: React.FC = () => {
   const { currentUser, userProfile, loading: authLoading, setAuthModalOpen } = useAuth();
@@ -85,6 +58,7 @@ export const FeedPage: React.FC = () => {
   const [posts, setPosts] = useState<CommunityPost[]>([]);
   const [stories, setStories] = useState<StoryCircle[]>([]);
   const [followingIds, setFollowingIds] = useState<string[]>([]);
+  const [requestedIds, setRequestedIds] = useState<string[]>([]);
   const [areaLabel, setAreaLabel] = useState<string>('');
   const [areaTokens, setAreaTokens] = useState<string[]>([]);
   const [areaResolved, setAreaResolved] = useState<boolean>(false);
@@ -726,30 +700,41 @@ export const FeedPage: React.FC = () => {
     if (targetUserId === currentUser.id || followBusyUserIds[targetUserId]) return;
 
     const currentlyFollowing = followingIds.includes(targetUserId);
+    const currentlyRequested = requestedIds.includes(targetUserId);
     setFollowBusyUserIds((prev) => ({ ...prev, [targetUserId]: true }));
 
     try {
-      const nowFollowing = await toggleFollowUser({
-        followerId: currentUser.id,
-        followingId: targetUserId,
-        currentlyFollowing,
-      });
+      if (currentlyFollowing) {
+        await unfollowUser(targetUserId);
+        const nextFollowingIds = followingIds.filter((id) => id !== targetUserId);
+        setFollowingIds(nextFollowingIds);
+        const updatedStories = await fetchFollowedStories24h(nextFollowingIds);
+        setStories(updatedStories);
 
-      const nextFollowingIds = nowFollowing
-        ? Array.from(new Set([...followingIds, targetUserId]))
-        : followingIds.filter((id) => id !== targetUserId);
-
-      setFollowingIds(nextFollowingIds);
-      const updatedStories = await fetchFollowedStories24h(nextFollowingIds);
-      setStories(updatedStories);
-
-      if (activeTab === 'circle' && !nowFollowing) {
-        setPosts((prev) =>
-          prev.filter((p) => p.userId !== targetUserId || p.userId === currentUser.id)
-        );
+        if (activeTab === 'circle') {
+          setPosts((prev) =>
+            prev.filter((p) => p.userId !== targetUserId || p.userId === currentUser.id)
+          );
+        }
+        showToast('Unfollowed user');
+      } else if (currentlyRequested) {
+        await unfollowUser(targetUserId);
+        setRequestedIds((prev) => prev.filter((id) => id !== targetUserId));
+        showToast('Follow request canceled');
+      } else {
+        const result = await followUser(targetUserId);
+        if (result === 'following') {
+          const nextFollowingIds = Array.from(new Set([...followingIds, targetUserId]));
+          setFollowingIds(nextFollowingIds);
+          setRequestedIds((prev) => prev.filter((id) => id !== targetUserId));
+          const updatedStories = await fetchFollowedStories24h(nextFollowingIds);
+          setStories(updatedStories);
+          showToast('Following user');
+        } else {
+          setRequestedIds((prev) => Array.from(new Set([...prev, targetUserId])));
+          showToast('Follow request sent');
+        }
       }
-
-      showToast(nowFollowing ? 'Following user' : 'Unfollowed user');
     } catch (err: any) {
       showToast(err?.message || 'Could not update follow status.');
     } finally {
@@ -949,6 +934,13 @@ export const FeedPage: React.FC = () => {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Link
+            to="/people"
+            className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-surface-container text-on-surface hover:bg-surface-container-high font-label-md text-label-md font-semibold active:scale-95 transition-transform shadow-sm"
+          >
+            <span className="material-symbols-outlined text-[18px]">person_search</span>
+            <span>People</span>
+          </Link>
           <button
             type="button"
             onClick={openComposer}
@@ -982,26 +974,34 @@ export const FeedPage: React.FC = () => {
       </section>
 
       {/* Can you help identify this? Open Questions Preview */}
-      {openQuestions.length > 0 && (
-        <section className="px-3 sm:px-margin pb-2">
-          <div className="p-3.5 sm:p-4 rounded-2xl bg-surface-container-low border border-outline-variant/20 shadow-sm space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="material-symbols-outlined text-[20px] text-primary shrink-0">
-                  help
-                </span>
-                <h2 className="font-headline-sm text-headline-sm text-on-surface font-bold truncate">
-                  Can you help identify this?
-                </h2>
-              </div>
+      <section className="px-3 sm:px-margin pb-2">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-surface-container-low border border-outline-variant/20 shadow-sm space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="material-symbols-outlined text-[20px] text-primary shrink-0">
+                help
+              </span>
+              <h2 className="font-headline-sm text-headline-sm text-on-surface font-bold truncate">
+                Can you help identify this?
+              </h2>
+            </div>
+            <div className="flex items-center gap-3 shrink-0">
+              <Link
+                to="/ask?new=1"
+                className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-primary text-on-primary font-label-sm text-xs font-semibold hover:opacity-95 transition-opacity whitespace-nowrap"
+              >
+                <span>Ask a question</span>
+              </Link>
               <Link
                 to="/ask"
-                className="font-label-md text-label-md text-primary font-semibold hover:underline shrink-0"
+                className="font-label-md text-label-md text-primary font-semibold hover:underline shrink-0 whitespace-nowrap"
               >
                 See all
               </Link>
             </div>
+          </div>
 
+          {openQuestions.length > 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               {openQuestions.map((q) => {
                 const catMeta = getAskCategoryMeta(q.category);
@@ -1036,9 +1036,13 @@ export const FeedPage: React.FC = () => {
                 );
               })}
             </div>
-          </div>
-        </section>
-      )}
+          ) : (
+            <p className="font-body-sm text-xs text-on-surface-variant">
+              Got an unknown plant, animal, or mushroom? Share a photo for ID help.
+            </p>
+          )}
+        </div>
+      </section>
 
       {/* Separate Invite & Joining Code Sections */}
       {invitePanelOpen && (
@@ -1242,11 +1246,10 @@ export const FeedPage: React.FC = () => {
                   aria-label={`View ${story.username}'s story`}
                   className="relative p-0.5 rounded-full ring-2 ring-primary ring-offset-2 ring-offset-surface"
                 >
-                  <AvatarBadge
-                    avatarUrl={story.avatarUrl}
-                    name={story.displayName}
-                    sizeClass="w-13 h-13"
-                    textClass="text-base"
+                  <Avatar
+                    src={story.avatarUrl}
+                    name={story.displayName || story.username}
+                    className="w-13 h-13 text-base"
                   />
                 </button>
                 <Link
@@ -1403,6 +1406,7 @@ export const FeedPage: React.FC = () => {
           posts.map((post) => {
             const isOwnPost = currentUser?.id === post.userId;
             const isFollowingAuthor = followingIds.includes(post.userId);
+            const isRequestedAuthor = requestedIds.includes(post.userId) && !isFollowingAuthor;
             const commentsOpen = Boolean(expandedComments[post.id]);
             const postComments = commentsByPost[post.id] || [];
 
@@ -1418,11 +1422,10 @@ export const FeedPage: React.FC = () => {
                       to={`/u/${encodeURIComponent(post.author.username)}`}
                       className="shrink-0"
                     >
-                      <AvatarBadge
-                        avatarUrl={post.author.avatarUrl}
-                        name={post.author.displayName}
-                        sizeClass="w-10 h-10"
-                        textClass="text-sm"
+                      <Avatar
+                        src={post.author.avatarUrl}
+                        name={post.author.displayName || post.author.username}
+                        size="md"
                       />
                     </Link>
                     <div className="flex flex-col min-w-0 flex-1">
@@ -1464,8 +1467,8 @@ export const FeedPage: React.FC = () => {
                         disabled={Boolean(followBusyUserIds[post.userId])}
                         onClick={() => handleToggleFollow(post.userId)}
                         className={`px-3 py-1 rounded-full font-label-sm text-label-sm font-semibold transition-colors ${
-                          isFollowingAuthor
-                            ? 'bg-surface-container text-on-surface hover:bg-surface-container-high'
+                          isFollowingAuthor || isRequestedAuthor
+                            ? 'bg-transparent text-on-surface border border-outline-variant/60 hover:bg-surface-container'
                             : 'bg-secondary-container text-on-secondary-container hover:opacity-90'
                         } disabled:opacity-60`}
                       >
@@ -1473,6 +1476,8 @@ export const FeedPage: React.FC = () => {
                           ? '...'
                           : isFollowingAuthor
                           ? 'Following'
+                          : isRequestedAuthor
+                          ? 'Requested'
                           : 'Follow'}
                       </button>
                     )}
@@ -1629,11 +1634,10 @@ export const FeedPage: React.FC = () => {
                                 to={`/u/${encodeURIComponent(comment.author.username)}`}
                                 className="shrink-0"
                               >
-                                <AvatarBadge
-                                  avatarUrl={comment.author.avatarUrl}
-                                  name={comment.author.displayName}
-                                  sizeClass="w-7 h-7"
-                                  textClass="text-xs"
+                                <Avatar
+                                  src={comment.author.avatarUrl}
+                                  name={comment.author.displayName || comment.author.username}
+                                  size="xs"
                                 />
                               </Link>
                               <div className="flex-1 min-w-0">
@@ -2078,10 +2082,10 @@ export const FeedPage: React.FC = () => {
                 onClick={() => setActiveStory(null)}
                 className="flex items-center gap-2.5 min-w-0 group"
               >
-                <AvatarBadge
-                  avatarUrl={activeStory.avatarUrl}
-                  name={activeStory.displayName}
-                  sizeClass="w-9 h-9"
+                <Avatar
+                  src={activeStory.avatarUrl}
+                  name={activeStory.displayName || activeStory.username}
+                  className="w-9 h-9 text-sm"
                 />
                 <div className="min-w-0">
                   <p className="font-label-md font-bold text-on-surface group-hover:text-primary truncate transition-colors">

@@ -433,7 +433,11 @@ export const HomePage: React.FC = () => {
         </div>
 
         {/* Search Field */}
-        <form onSubmit={handleSearchSubmit} className="relative flex items-center w-full mt-1">
+        <form
+          onSubmit={handleSearchSubmit}
+          data-tour="species-search"
+          className="relative flex items-center w-full mt-1"
+        >
           <div className="absolute left-3.5 flex items-center pointer-events-none text-on-surface-variant">
             <span className="material-symbols-outlined text-[22px]">search</span>
           </div>

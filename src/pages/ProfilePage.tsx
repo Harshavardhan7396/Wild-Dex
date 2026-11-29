@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { AuthPromptCard } from '../components/auth/AuthPromptCard';
@@ -8,12 +8,21 @@ import {
 } from '../services/supabaseCollectionService';
 import {
   FollowListKind,
+  PUBLIC_SITE_URL,
+  ProfileHighlightAlbum,
+  PublicUserPost,
+  fetchMyCommunityPosts,
+  fetchProfileHighlightAlbums,
   fetchUserFollowCounts,
 } from '../services/publicProfileService';
 import {
   FollowListSheet,
   FollowCountsDelta,
 } from '../components/profile/FollowListSheet';
+import { ProfileHeaderCard } from '../components/profile/ProfileHeaderCard';
+import { PostsPhotoGrid } from '../components/profile/PostsPhotoGrid';
+import { EditProfileModal } from '../components/profile/EditProfileModal';
+import { CreateAlbumModal } from '../components/collection/CreateAlbumModal';
 import {
   AskQuestion,
   ProfileAskAnswer,
@@ -25,37 +34,65 @@ import {
   ProfileAnswersTab,
   ProfileQuestionsTab,
 } from '../components/ask/ProfileAskTabs';
-import { GroupIcon } from '../components/groups/GroupIcon';
 import {
   JoinedGroupSummary,
   fetchUserJoinedGroups,
 } from '../services/groupsService';
 
+type ProfileTab = 'posts' | 'collection' | 'questions' | 'answers' | 'badges' | 'taxonomy';
+
 export const ProfilePage: React.FC = () => {
-  const { currentUser, userProfile, logout } = useAuth();
-  const [activeTab, setActiveTab] = useState<'sightings' | 'questions' | 'answers' | 'badges' | 'taxonomy'>('sightings');
+  const { currentUser, userProfile, logout, applyLocalProfileUpdate } = useAuth();
+  const [activeTab, setActiveTab] = useState<ProfileTab>('posts');
   const [userSpecimens, setUserSpecimens] = useState<FirebaseCollectionItem[]>([]);
   const [loading, setLoading] = useState(false);
+
+  const [myPosts, setMyPosts] = useState<PublicUserPost[]>([]);
+  const [postsLoading, setPostsLoading] = useState(false);
+  const [postsError, setPostsError] = useState<string | null>(null);
+
+  const [highlights, setHighlights] = useState<ProfileHighlightAlbum[]>([]);
+  const [createAlbumOpen, setCreateAlbumOpen] = useState(false);
+  const [editProfileOpen, setEditProfileOpen] = useState(false);
+
   const [followersCount, setFollowersCount] = useState(0);
   const [followingCount, setFollowingCount] = useState(0);
   const [helperCount, setHelperCount] = useState(0);
+
   const [myQuestions, setMyQuestions] = useState<AskQuestion[]>([]);
   const [questionsLoading, setQuestionsLoading] = useState(false);
   const [questionsError, setQuestionsError] = useState<string | null>(null);
+
   const [myAnswers, setMyAnswers] = useState<ProfileAskAnswer[]>([]);
   const [answersLoading, setAnswersLoading] = useState(false);
   const [answersError, setAnswersError] = useState<string | null>(null);
+
   const [followSheetOpen, setFollowSheetOpen] = useState(false);
   const [followSheetTab, setFollowSheetTab] = useState<FollowListKind>('followers');
   const [joinedGroups, setJoinedGroups] = useState<JoinedGroupSummary[]>([]);
   const [toast, setToast] = useState<string | null>(null);
 
+  const tabsRef = useRef<HTMLDivElement | null>(null);
+
   const showToast = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 2500);
+    setTimeout(() => setToast(null), 2600);
   };
 
-  const loadMyQuestions = async (userId: string) => {
+  const loadMyPosts = useCallback(async (userId: string) => {
+    setPostsLoading(true);
+    setPostsError(null);
+    try {
+      const data = await fetchMyCommunityPosts(userId);
+      setMyPosts(data);
+    } catch (err: any) {
+      setPostsError(err?.message || 'Could not load posts.');
+    } finally {
+      setPostsLoading(false);
+    }
+  }, []);
+
+  const loadMyQuestions = useCallback(async (userId: string) => {
     setQuestionsLoading(true);
     setQuestionsError(null);
     try {
@@ -66,9 +103,9 @@ export const ProfilePage: React.FC = () => {
     } finally {
       setQuestionsLoading(false);
     }
-  };
+  }, []);
 
-  const loadMyAnswers = async (userId: string) => {
+  const loadMyAnswers = useCallback(async (userId: string) => {
     setAnswersLoading(true);
     setAnswersError(null);
     try {
@@ -79,7 +116,16 @@ export const ProfilePage: React.FC = () => {
     } finally {
       setAnswersLoading(false);
     }
-  };
+  }, []);
+
+  const loadHighlights = useCallback(async (userId: string) => {
+    try {
+      const list = await fetchProfileHighlightAlbums(userId);
+      setHighlights(list);
+    } catch {
+      setHighlights([]);
+    }
+  }, []);
 
   useEffect(() => {
     if (!currentUser) {
@@ -87,6 +133,8 @@ export const ProfilePage: React.FC = () => {
       setFollowingCount(0);
       setHelperCount(0);
       setJoinedGroups([]);
+      setMyPosts([]);
+      setHighlights([]);
       setMyQuestions([]);
       setMyAnswers([]);
       return;
@@ -113,17 +161,24 @@ export const ProfilePage: React.FC = () => {
         if (!cancelled) setLoading(false);
       });
 
+    loadMyPosts(currentUser.id);
+    loadHighlights(currentUser.id);
     loadMyQuestions(currentUser.id);
     loadMyAnswers(currentUser.id);
 
     return () => {
       cancelled = true;
     };
-  }, [currentUser]);
+  }, [currentUser?.id, loadMyPosts, loadHighlights, loadMyQuestions, loadMyAnswers]);
 
   const handleOpenFollowSheet = (kind: FollowListKind) => {
     setFollowSheetTab(kind);
     setFollowSheetOpen(true);
+  };
+
+  const handlePostsTap = () => {
+    setActiveTab('posts');
+    tabsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const handleCountsDelta = (delta: FollowCountsDelta) => {
@@ -135,6 +190,39 @@ export const ProfilePage: React.FC = () => {
     }
   };
 
+  const effectiveUsername =
+    userProfile?.username ||
+    userProfile?.displayName ||
+    currentUser?.displayName ||
+    'Explorer';
+  const effectiveDisplayName =
+    userProfile?.displayName || currentUser?.displayName || effectiveUsername;
+  const effectiveBio = userProfile?.bio ?? '';
+  const effectiveAvatarUrl = userProfile?.photoURL || currentUser?.photoURL || '';
+
+  const handleShareProfile = async () => {
+    const shareUrl = `${PUBLIC_SITE_URL}/#/u/${encodeURIComponent(effectiveUsername)}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: `${effectiveDisplayName} on WildDex`,
+          text: `Check out ${effectiveUsername}'s nature finds on WildDex`,
+          url: shareUrl,
+        });
+        return;
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
+    }
+
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      showToast('Profile link copied.');
+    } catch {
+      showToast(shareUrl);
+    }
+  };
+
   const totalLogged = userSpecimens.length;
   const rareLogged = userSpecimens.filter((s) => s.rarity !== 'Common').length;
 
@@ -143,42 +231,36 @@ export const ProfilePage: React.FC = () => {
       name: 'First Specimen',
       desc: 'Identified first wild organism',
       icon: 'camera_alt',
-      date: 'Earned',
       unlocked: totalLogged >= 1,
     },
     {
       name: 'Endangered Sighting',
       desc: 'Verified IUCN Red List record',
       icon: 'emergency',
-      date: 'Earned',
       unlocked: rareLogged >= 1,
     },
     {
       name: 'Arthropod Scout',
       desc: 'Documented 5+ insect taxa',
       icon: 'bug_report',
-      date: 'Earned',
       unlocked: userSpecimens.filter((s) => s.category === 'insects').length >= 5,
     },
     {
       name: 'Avian Watcher',
       desc: 'Cataloged 3+ bird species',
       icon: 'flutter',
-      date: 'Earned',
       unlocked: userSpecimens.filter((s) => s.category === 'birds').length >= 3,
     },
     {
       name: 'Cloud Dex Master',
       desc: 'Logged 10+ cloud observations',
       icon: 'cloud_done',
-      date: 'Earned',
       unlocked: totalLogged >= 10,
     },
     {
       name: 'Weekly Challenge Champion',
       desc: 'Cataloged a Legendary tier species',
       icon: 'emoji_events',
-      date: 'Locked',
       unlocked: userSpecimens.some((s) => s.rarity === 'Legendary'),
     },
   ];
@@ -222,6 +304,15 @@ export const ProfilePage: React.FC = () => {
     },
   ];
 
+  const tabItems: { id: ProfileTab; icon: string; label: string }[] = [
+    { id: 'posts', icon: 'grid_on', label: 'Posts' },
+    { id: 'collection', icon: 'collections_bookmark', label: 'Collection' },
+    { id: 'questions', icon: 'live_help', label: 'Questions' },
+    { id: 'answers', icon: 'question_answer', label: 'Answers' },
+    { id: 'badges', icon: 'workspace_premium', label: 'Badges' },
+    { id: 'taxonomy', icon: 'account_tree', label: 'Family Tree' },
+  ];
+
   return (
     <div className="flex flex-col w-full px-3 sm:px-margin pb-12 pt-2 space-y-space-md">
       {/* Toast Notification */}
@@ -234,10 +325,13 @@ export const ProfilePage: React.FC = () => {
 
       {/* Top Controls */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="font-headline-sm text-headline-sm text-primary font-bold">Naturalist Profile</span>
+        <span className="font-headline-sm text-headline-sm text-primary font-bold">
+          Naturalist Profile
+        </span>
         <div className="flex flex-wrap items-center gap-2">
           {currentUser && (
             <button
+              type="button"
               onClick={() => {
                 logout();
                 showToast('Signed out successfully.');
@@ -274,91 +368,217 @@ export const ProfilePage: React.FC = () => {
           icon="account_circle"
         />
       ) : (
-        /* Profile Bio Card */
-        <div className="p-3 sm:p-space-md rounded-3xl bg-surface-container-high shadow-sm flex flex-col gap-3 border border-outline-variant/20">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4">
-            <div className="relative shrink-0">
-              {(userProfile?.photoURL || currentUser.photoURL) ? (
-                <img
-                  alt={userProfile?.displayName || currentUser.displayName || 'Explorer'}
-                  src={userProfile?.photoURL || currentUser.photoURL}
-                  className="w-16 h-16 rounded-full object-cover ring-4 ring-primary-fixed shadow-md"
-                />
-              ) : (
-                <div className="w-16 h-16 rounded-full bg-primary-container text-on-primary-container flex items-center justify-center font-bold text-2xl ring-4 ring-primary-fixed shadow-md">
-                  {(userProfile?.displayName || currentUser.displayName || 'E').charAt(0).toUpperCase()}
+        <>
+          {/* Instagram-style Profile Header + Highlights */}
+          <ProfileHeaderCard
+            username={effectiveUsername}
+            displayName={effectiveDisplayName}
+            bio={effectiveBio}
+            avatarUrl={effectiveAvatarUrl}
+            isPublic={userProfile?.isPublic !== false}
+            isOwnProfile={true}
+            postsCount={myPosts.length}
+            followersCount={followersCount}
+            followingCount={followingCount}
+            onPostsTap={handlePostsTap}
+            onFollowersTap={() => handleOpenFollowSheet('followers')}
+            onFollowingTap={() => handleOpenFollowSheet('following')}
+            onEditProfile={() => setEditProfileOpen(true)}
+            onShareProfile={handleShareProfile}
+            joinedGroups={joinedGroups}
+            showGroups={true}
+            highlights={highlights}
+            onNewHighlight={() => setCreateAlbumOpen(true)}
+          />
+
+          {/* Icon Tabs */}
+          <div
+            ref={tabsRef}
+            className="grid grid-cols-6 border-b border-outline-variant/25 bg-surface-container-low/60 rounded-t-2xl"
+            role="tablist"
+            aria-label="Profile sections"
+          >
+            {tabItems.map((tab) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  aria-label={tab.label}
+                  title={tab.label}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`flex flex-col items-center justify-center gap-0.5 py-2.5 px-1 border-b-2 transition-colors ${
+                    isActive
+                      ? 'border-primary text-primary font-bold'
+                      : 'border-transparent text-on-surface-variant hover:text-on-surface'
+                  }`}
+                >
+                  <span className="material-symbols-outlined text-[20px]">{tab.icon}</span>
+                  <span className="text-[10px] leading-tight truncate max-w-full">
+                    {tab.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Tab 1: Posts (3-column square grid) */}
+          {activeTab === 'posts' && (
+            <PostsPhotoGrid
+              posts={myPosts}
+              loading={postsLoading}
+              error={postsError}
+              onRetry={() => loadMyPosts(currentUser.id)}
+              emptyText="No community posts yet. Share a find from Community!"
+            />
+          )}
+
+          {/* Tab 2: Collection */}
+          {activeTab === 'collection' && (
+            <div className="flex flex-col gap-3">
+              {loading ? (
+                <div className="grid grid-cols-3 gap-1.5 animate-pulse">
+                  {Array.from({ length: 6 }).map((_, idx) => (
+                    <div key={idx} className="aspect-square rounded-lg bg-surface-container-high" />
+                  ))}
                 </div>
+              ) : userSpecimens.length > 0 ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {userSpecimens.slice(0, 12).map((item) => (
+                    <Link
+                      key={item.id}
+                      to="/collection"
+                      className="rounded-2xl bg-surface-container-low overflow-hidden border border-outline-variant/25 shadow-sm hover:opacity-95 transition-opacity"
+                    >
+                      <img
+                        src={item.photoUrl}
+                        alt={item.commonName}
+                        className="w-full aspect-square object-cover"
+                      />
+                      <div className="p-2">
+                        <p className="font-label-md font-bold text-xs truncate text-on-surface">
+                          {item.commonName}
+                        </p>
+                        <p className="text-[10px] text-on-surface-variant italic truncate">
+                          {item.scientificName}
+                        </p>
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-center py-6 text-xs text-on-surface-variant">
+                  No saved collection finds yet.
+                </p>
               )}
-              <span className="absolute bottom-0 right-0 w-4 h-4 rounded-full bg-secondary ring-2 ring-surface"></span>
             </div>
+          )}
 
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-1.5">
-                <h1 className="font-headline-sm text-headline-sm text-on-surface font-bold truncate">
-                  {userProfile?.displayName || currentUser.displayName || 'Wild Explorer'}
-                </h1>
-                <span className="material-symbols-outlined text-[18px] text-secondary">verified</span>
+          {/* Tab 3: Questions */}
+          {activeTab === 'questions' && (
+            <ProfileQuestionsTab
+              questions={myQuestions}
+              loading={questionsLoading}
+              error={questionsError}
+              onRetry={() => loadMyQuestions(currentUser.id)}
+              isOwnProfile={true}
+            />
+          )}
+
+          {/* Tab 4: Answers */}
+          {activeTab === 'answers' && (
+            <ProfileAnswersTab
+              answers={myAnswers}
+              loading={answersLoading}
+              error={answersError}
+              onRetry={() => loadMyAnswers(currentUser.id)}
+            />
+          )}
+
+          {/* Tab 5: Badges */}
+          {activeTab === 'badges' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {badges.map((b, i) => (
+                <div
+                  key={i}
+                  className={`p-3.5 rounded-2xl flex flex-col gap-2 ${
+                    b.unlocked
+                      ? 'bg-surface-container-low shadow-sm border border-primary/20'
+                      : 'bg-surface-container opacity-60'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <div
+                      className={`w-10 h-10 rounded-full flex items-center justify-center ${
+                        b.unlocked
+                          ? 'bg-secondary-container text-on-secondary-container'
+                          : 'bg-surface-container-high text-on-surface-variant'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[20px]">{b.icon}</span>
+                    </div>
+                    {b.unlocked && (
+                      <span className="material-symbols-outlined text-[18px] text-secondary">
+                        verified
+                      </span>
+                    )}
+                  </div>
+                  <div>
+                    <h4 className="font-label-md text-label-md font-bold text-on-surface">
+                      {b.name}
+                    </h4>
+                    <p className="font-body-sm text-[11px] text-on-surface-variant mt-0.5">
+                      {b.desc}
+                    </p>
+                    <span className="inline-block mt-1 font-label-sm text-[10px] text-outline font-medium">
+                      {b.unlocked ? 'Unlocked' : 'Locked'}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Tab 6: Family Tree Coverage */}
+          {activeTab === 'taxonomy' && (
+            <div className="p-3 sm:p-space-md rounded-2xl bg-surface-container-low shadow-sm flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-headline-sm text-headline-sm text-on-surface">
+                  Family Tree Distribution
+                </h3>
+                <span className="font-label-sm text-label-sm text-secondary font-semibold">
+                  {totalLogged} Recorded Specimen(s)
+                </span>
               </div>
-              <p className="font-label-sm text-label-sm text-on-surface-variant truncate">
-                Field Observer • {currentUser.email || userProfile?.email}
-              </p>
-            </div>
-          </div>
 
-          <p className="font-body-sm text-body-sm text-on-surface-variant italic">
-            "{userProfile?.bio || 'Documenting native biodiversity, seasonal phenology, and wild ecological corridors.'}"
-          </p>
+              <div className="space-y-2.5">
+                {taxonomyCoverage.map((item, idx) => {
+                  const pct = Math.min(100, Math.round((item.count / item.total) * 100));
+                  return (
+                    <div key={idx} className="space-y-1">
+                      <div className="flex justify-between font-label-sm text-label-sm text-on-surface">
+                        <span className="font-semibold">{item.label}</span>
+                        <span className="text-on-surface-variant">
+                          {item.count} / {item.total} logged ({pct}%)
+                        </span>
+                      </div>
+                      <div className="h-2 w-full bg-surface-container rounded-full overflow-hidden flex">
+                        <div
+                          className={`h-full ${item.color} rounded-full`}
+                          style={{ width: `${Math.max(item.count > 0 ? 5 : 0, pct)}%` }}
+                        ></div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
-          {/* Stats Row */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 pt-2 border-t border-outline-variant/30 text-center">
-            <div className="p-2 rounded-2xl bg-surface-container-lowest">
-              <span className="font-headline-sm text-headline-sm text-primary font-bold">
-                {totalLogged}
-              </span>
-              <p className="font-label-sm text-[10px] text-on-surface-variant">Species Found</p>
-            </div>
-            <div className="p-2 rounded-2xl bg-surface-container-lowest">
-              <span className="font-headline-sm text-headline-sm text-secondary font-bold">
-                {rareLogged}
-              </span>
-              <p className="font-label-sm text-[10px] text-on-surface-variant">Rare Finds</p>
-            </div>
-            <div className="p-2 rounded-2xl bg-surface-container-lowest">
-              <span className="font-headline-sm text-headline-sm text-on-surface font-bold">
-                {badges.filter((b) => b.unlocked).length}
-              </span>
-              <p className="font-label-sm text-[10px] text-on-surface-variant">Badges</p>
-            </div>
-            <div className="p-2 rounded-2xl bg-surface-container-lowest">
-              <span className="font-headline-sm text-headline-sm text-amber-600 font-bold">
-                {userSpecimens.filter((s) => s.rarity === 'Legendary').length}
-              </span>
-              <p className="font-label-sm text-[10px] text-on-surface-variant">Legendary</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => handleOpenFollowSheet('followers')}
-              className="p-2 rounded-2xl bg-surface-container-lowest hover:bg-surface-container transition-colors cursor-pointer text-center focus:outline-none focus:ring-2 focus:ring-primary/40"
-            >
-              <span className="font-headline-sm text-headline-sm text-on-surface font-bold">
-                {followersCount}
-              </span>
-              <p className="font-label-sm text-[10px] text-on-surface-variant">Followers</p>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleOpenFollowSheet('following')}
-              className="p-2 rounded-2xl bg-surface-container-lowest hover:bg-surface-container transition-colors cursor-pointer text-center focus:outline-none focus:ring-2 focus:ring-primary/40"
-            >
-              <span className="font-headline-sm text-headline-sm text-on-surface font-bold">
-                {followingCount}
-              </span>
-              <p className="font-label-sm text-[10px] text-on-surface-variant">Following</p>
-            </button>
-          </div>
-
-          {/* Helped identify card */}
-          <div className="p-3 rounded-2xl bg-surface-container-lowest border border-outline-variant/20 flex items-center justify-between gap-3">
+          {/* Helped Identify Summary */}
+          <div className="p-3 rounded-2xl bg-surface-container-low border border-outline-variant/20 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-9 h-9 rounded-xl bg-secondary-container/60 text-on-secondary-container flex items-center justify-center shrink-0">
                 <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
@@ -379,270 +599,157 @@ export const ProfilePage: React.FC = () => {
             </span>
           </div>
 
-          {/* Joined Interest Groups Chips */}
-          {joinedGroups.length > 0 && (
-            <div className="pt-1 space-y-1.5">
-              <p className="font-label-sm text-[11px] text-on-surface-variant font-semibold">
-                Groups
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {joinedGroups.map((g) => (
-                  <Link
-                    key={g.id}
-                    to={`/groups/${encodeURIComponent(g.slug)}`}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-secondary-container/55 hover:bg-secondary-container text-on-secondary-container font-label-sm text-xs font-semibold transition-colors"
-                  >
-                    <GroupIcon icon={g.icon} className="w-3.5 h-3.5 shrink-0" />
-                    <span>{g.name}</span>
-                  </Link>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {currentUser && (
-        <FollowListSheet
-          open={followSheetOpen}
-          initialTab={followSheetTab}
-          targetUserId={currentUser.id}
-          targetUsername={userProfile?.displayName || currentUser.displayName || 'My Profile'}
-          currentUserId={currentUser.id}
-          isOwner={true}
-          isPublic={userProfile?.isPublic !== false}
-          followersCount={followersCount}
-          followingCount={followingCount}
-          onClose={() => setFollowSheetOpen(false)}
-          onCountsDelta={handleCountsDelta}
-        />
-      )}
-
-      {/* Quick Navigation Hub */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-        <Link
-          to="/leaderboard"
-          className="p-3 min-h-[48px] rounded-2xl bg-surface-container flex items-center justify-between hover:bg-surface-container-high transition-colors"
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="material-symbols-outlined text-secondary text-[22px] shrink-0">trophy</span>
-            <span className="font-label-md text-label-md font-bold text-on-surface truncate">Weekly Challenge</span>
-          </div>
-          <span className="material-symbols-outlined text-outline text-[18px] shrink-0">chevron_right</span>
-        </Link>
-        <Link
-          to="/collection"
-          className="p-3 min-h-[48px] rounded-2xl bg-surface-container flex items-center justify-between hover:bg-surface-container-high transition-colors"
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="material-symbols-outlined text-primary text-[22px] shrink-0">collections_bookmark</span>
-            <span className="font-label-md text-label-md font-bold text-on-surface truncate">My Collection</span>
-          </div>
-          <span className="material-symbols-outlined text-outline text-[18px] shrink-0">chevron_right</span>
-        </Link>
-        <Link
-          to="/year-review"
-          className="p-3 min-h-[48px] rounded-2xl bg-surface-container flex items-center justify-between hover:bg-surface-container-high transition-colors"
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="material-symbols-outlined text-primary text-[22px] shrink-0">calendar_month</span>
-            <span className="font-label-md text-label-md font-bold text-on-surface truncate">Year in Review</span>
-          </div>
-          <span className="material-symbols-outlined text-outline text-[18px] shrink-0">chevron_right</span>
-        </Link>
-      </div>
-
-      {/* Interests & Favorites Summary + Edit CTA */}
-      {currentUser && (
-        <div className="p-3.5 sm:p-space-md rounded-2xl bg-surface-container-low shadow-sm space-y-3 border border-outline-variant/20">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="material-symbols-outlined text-primary text-[20px]">tune</span>
-              <h2 className="font-headline-sm text-headline-sm text-on-surface">
-                My Interests &amp; Favorites
-              </h2>
-            </div>
+          {/* Quick Navigation Hub */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <Link
-              to="/onboarding?edit=1"
-              className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-full bg-secondary-container text-on-secondary-container font-label-sm text-label-sm font-bold hover:opacity-95 transition-opacity shrink-0"
+              to="/leaderboard"
+              className="p-3 min-h-[48px] rounded-2xl bg-surface-container flex items-center justify-between hover:bg-surface-container-high transition-colors"
             >
-              <span className="material-symbols-outlined text-[16px]">edit</span>
-              <span>Edit my interests &amp; favorites</span>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="material-symbols-outlined text-secondary text-[22px] shrink-0">
+                  trophy
+                </span>
+                <span className="font-label-md text-label-md font-bold text-on-surface truncate">
+                  Weekly Challenge
+                </span>
+              </div>
+              <span className="material-symbols-outlined text-outline text-[18px] shrink-0">
+                chevron_right
+              </span>
+            </Link>
+            <Link
+              to="/collection"
+              className="p-3 min-h-[48px] rounded-2xl bg-surface-container flex items-center justify-between hover:bg-surface-container-high transition-colors"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="material-symbols-outlined text-primary text-[22px] shrink-0">
+                  collections_bookmark
+                </span>
+                <span className="font-label-md text-label-md font-bold text-on-surface truncate">
+                  My Collection
+                </span>
+              </div>
+              <span className="material-symbols-outlined text-outline text-[18px] shrink-0">
+                chevron_right
+              </span>
+            </Link>
+            <Link
+              to="/year-review"
+              className="p-3 min-h-[48px] rounded-2xl bg-surface-container flex items-center justify-between hover:bg-surface-container-high transition-colors"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="material-symbols-outlined text-primary text-[22px] shrink-0">
+                  calendar_month
+                </span>
+                <span className="font-label-md text-label-md font-bold text-on-surface truncate">
+                  Year in Review
+                </span>
+              </div>
+              <span className="material-symbols-outlined text-outline text-[18px] shrink-0">
+                chevron_right
+              </span>
             </Link>
           </div>
 
-          {userProfile?.interests && userProfile.interests.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {userProfile.interests.map((interest) => (
-                <span
-                  key={interest}
-                  className="px-2.5 py-1 rounded-full bg-surface-container text-on-surface font-label-sm text-label-sm font-semibold"
-                >
-                  {interest}
-                </span>
-              ))}
+          {/* Interests & Favorites Summary + Edit CTA */}
+          <div className="p-3.5 sm:p-space-md rounded-2xl bg-surface-container-low shadow-sm space-y-3 border border-outline-variant/20">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="material-symbols-outlined text-primary text-[20px]">tune</span>
+                <h2 className="font-headline-sm text-headline-sm text-on-surface">
+                  My Interests &amp; Favorites
+                </h2>
+              </div>
+              <Link
+                to="/onboarding?edit=1"
+                className="inline-flex items-center gap-1.5 px-3.5 min-h-[40px] rounded-full bg-secondary-container text-on-secondary-container font-label-sm text-label-sm font-bold hover:opacity-95 transition-opacity shrink-0"
+              >
+                <span className="material-symbols-outlined text-[16px]">edit</span>
+                <span>Edit my interests &amp; favorites</span>
+              </Link>
             </div>
-          )}
 
-          {userProfile?.favoriteSpecies && userProfile.favoriteSpecies.length > 0 && (
-            <div className="space-y-1">
-              <p className="font-label-sm text-[11px] text-on-surface-variant font-semibold">
-                Favorite species
-              </p>
+            {userProfile?.interests && userProfile.interests.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
-                {userProfile.favoriteSpecies.map((fav) => (
+                {userProfile.interests.map((interest) => (
                   <span
-                    key={`${fav.id}-${fav.scientificName}`}
-                    className="px-2.5 py-1 rounded-full bg-primary/10 text-primary font-label-sm text-label-sm font-medium"
+                    key={interest}
+                    className="px-2.5 py-1 rounded-full bg-surface-container text-on-surface font-label-sm text-label-sm font-semibold"
                   >
-                    {fav.commonName}
+                    {interest}
                   </span>
                 ))}
               </div>
-            </div>
-          )}
+            )}
 
-        </div>
-      )}
-
-      {/* Segmented Detail Tabs */}
-      <div className="flex flex-wrap sm:flex-nowrap bg-surface-container-low p-1 rounded-2xl sm:rounded-full gap-1">
-        {(['sightings', 'questions', 'answers', 'badges', 'taxonomy'] as const).map((tab) => (
-          <button
-            key={tab}
-            onClick={() => setActiveTab(tab)}
-            className={`flex-1 min-w-[80px] py-1.5 px-2 rounded-full font-label-md text-label-md capitalize transition-all ${
-              activeTab === tab
-                ? 'bg-surface-container-lowest text-primary font-bold shadow-sm'
-                : 'text-on-surface-variant'
-            }`}
-            type="button"
-          >
-            {tab === 'taxonomy' ? 'Family Tree' : tab}
-          </button>
-        ))}
-      </div>
-
-      {/* Tab 1: Sightings */}
-      {activeTab === 'sightings' && (
-        <div className="flex flex-col gap-2">
-          {userSpecimens.length > 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {userSpecimens.slice(0, 6).map((item) => (
-                <div
-                  key={item.id}
-                  className="rounded-2xl bg-surface-container-low overflow-hidden border border-outline-variant/30 shadow-sm"
-                >
-                  <img src={item.photoUrl} alt={item.commonName} className="w-full aspect-square object-cover" />
-                  <div className="p-2">
-                    <p className="font-label-md font-bold text-xs truncate text-on-surface">{item.commonName}</p>
-                    <p className="text-[10px] text-on-surface-variant italic truncate">{item.scientificName}</p>
+            {userProfile?.favoriteSpecies && userProfile.favoriteSpecies.length > 0 && (
+              <div className="space-y-1">
+                <p className="font-label-sm text-[11px] text-on-surface-variant font-semibold">
+                  Favorite species
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {userProfile.favoriteSpecies.map((fav) => (
                     <span
-                      className={`inline-block mt-1 px-1.5 py-0.5 rounded text-[9px] font-bold ${
-                        item.rarity === 'Legendary'
-                          ? 'bg-amber-500/20 text-amber-700'
-                          : item.rarity === 'Rare'
-                          ? 'bg-secondary-container text-on-secondary-container'
-                          : 'bg-surface-container text-on-surface-variant'
-                      }`}
+                      key={`${fav.id}-${fav.scientificName}`}
+                      className="px-2.5 py-1 rounded-full bg-primary/10 text-primary font-label-sm text-label-sm font-medium"
                     >
-                      {item.rarity}
+                      {fav.commonName}
                     </span>
-                  </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          ) : (
-            <p className="text-center py-6 text-xs text-on-surface-variant">
-              No recent field sightings logged yet.
-            </p>
-          )}
-        </div>
-      )}
-
-      {/* Tab 2: Questions */}
-      {activeTab === 'questions' && (
-        <ProfileQuestionsTab
-          questions={myQuestions}
-          loading={questionsLoading}
-          error={questionsError}
-          onRetry={() => currentUser && loadMyQuestions(currentUser.id)}
-        />
-      )}
-
-      {/* Tab 3: Answers */}
-      {activeTab === 'answers' && (
-        <ProfileAnswersTab
-          answers={myAnswers}
-          loading={answersLoading}
-          error={answersError}
-          onRetry={() => currentUser && loadMyAnswers(currentUser.id)}
-        />
-      )}
-
-      {/* Tab 4: Badges */}
-      {activeTab === 'badges' && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          {badges.map((b, i) => (
-            <div
-              key={i}
-              className={`p-3.5 rounded-2xl flex flex-col gap-2 ${
-                b.unlocked ? 'bg-surface-container-low shadow-sm border border-primary/20' : 'bg-surface-container opacity-60'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <div
-                  className={`w-10 h-10 rounded-full flex items-center justify-center ${
-                    b.unlocked ? 'bg-secondary-container text-on-secondary-container' : 'bg-surface-container-high text-on-surface-variant'
-                  }`}
-                >
-                  <span className="material-symbols-outlined text-[20px]">{b.icon}</span>
-                </div>
-                {b.unlocked && (
-                  <span className="material-symbols-outlined text-[18px] text-secondary">verified</span>
-                )}
               </div>
-              <div>
-                <h4 className="font-label-md text-label-md font-bold text-on-surface">{b.name}</h4>
-                <p className="font-body-sm text-[11px] text-on-surface-variant mt-0.5">{b.desc}</p>
-                <span className="inline-block mt-1 font-label-sm text-[10px] text-outline font-medium">
-                  {b.unlocked ? 'Unlocked' : 'Locked'}
-                </span>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Tab 3: Family Tree Coverage */}
-      {activeTab === 'taxonomy' && (
-        <div className="p-3 sm:p-space-md rounded-2xl bg-surface-container-low shadow-sm flex flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-headline-sm text-headline-sm text-on-surface">Family Tree Distribution</h3>
-            <span className="font-label-sm text-label-sm text-secondary font-semibold">
-              {totalLogged} Recorded Specimen(s)
-            </span>
+            )}
           </div>
 
-          <div className="space-y-2.5">
-            {taxonomyCoverage.map((item, idx) => {
-              const pct = Math.min(100, Math.round((item.count / item.total) * 100));
-              return (
-                <div key={idx} className="space-y-1">
-                  <div className="flex justify-between font-label-sm text-label-sm text-on-surface">
-                    <span className="font-semibold">{item.label}</span>
-                    <span className="text-on-surface-variant">
-                      {item.count} / {item.total} logged ({pct}%)
-                    </span>
-                  </div>
-                  <div className="h-2 w-full bg-surface-container rounded-full overflow-hidden flex">
-                    <div className={`h-full ${item.color} rounded-full`} style={{ width: `${Math.max(item.count > 0 ? 5 : 0, pct)}%` }}></div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+          {/* Followers / Following Sheet */}
+          <FollowListSheet
+            open={followSheetOpen}
+            initialTab={followSheetTab}
+            targetUserId={currentUser.id}
+            targetUsername={effectiveUsername}
+            currentUserId={currentUser.id}
+            isOwner={true}
+            isPublic={userProfile?.isPublic !== false}
+            followersCount={followersCount}
+            followingCount={followingCount}
+            onClose={() => setFollowSheetOpen(false)}
+            onCountsDelta={handleCountsDelta}
+          />
+
+          {/* Edit Profile Modal */}
+          <EditProfileModal
+            open={editProfileOpen}
+            userId={currentUser.id}
+            initialUsername={effectiveUsername}
+            initialDisplayName={effectiveDisplayName}
+            initialBio={effectiveBio}
+            initialAvatarUrl={effectiveAvatarUrl}
+            onClose={() => setEditProfileOpen(false)}
+            onSaved={(result) => {
+              applyLocalProfileUpdate({
+                username: result.username,
+                displayName: result.displayName,
+                bio: result.bio,
+                photoURL: result.avatarUrl,
+              });
+              setEditProfileOpen(false);
+              showToast('Profile updated.');
+            }}
+          />
+
+          {/* Create Album Modal (Highlights "New") */}
+          <CreateAlbumModal
+            open={createAlbumOpen}
+            userId={currentUser.id}
+            onClose={() => setCreateAlbumOpen(false)}
+            onCreated={(album) => {
+              setCreateAlbumOpen(false);
+              loadHighlights(currentUser.id);
+              showToast(`Created album "${album.name}"`);
+            }}
+            onError={(msg) => showToast(msg)}
+          />
+        </>
       )}
     </div>
   );

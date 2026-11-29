@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { Link } from 'react-router-dom';
 import type { AskAuthor } from '../../services/askService';
+import { Avatar } from '../common/Avatar';
 
 interface AskAuthorLinkProps {
   author: AskAuthor;
@@ -11,29 +12,17 @@ export const AskAuthorLink: React.FC<AskAuthorLinkProps> = ({
   author,
   sizeClass = 'w-7 h-7',
 }) => {
-  const [imgFailed, setImgFailed] = useState(false);
   const label = author.displayName || author.username || 'Explorer';
-  const initial = (label.trim().charAt(0) || 'E').toUpperCase();
   const hasProfileRoute = Boolean(author.username && author.username.trim());
 
   const content = (
     <>
-      {author.avatarUrl && !imgFailed ? (
-        <img
-          src={author.avatarUrl}
-          alt={label}
-          referrerPolicy="no-referrer"
-          onError={() => setImgFailed(true)}
-          className={`${sizeClass} rounded-full object-cover shrink-0 bg-surface-container`}
-        />
-      ) : (
-        <span
-          aria-hidden="true"
-          className={`${sizeClass} rounded-full bg-primary-container text-on-primary-container text-xs font-bold flex items-center justify-center shrink-0 select-none`}
-        >
-          {initial}
-        </span>
-      )}
+      <Avatar
+        src={author.avatarUrl}
+        name={label}
+        size="xs"
+        className={sizeClass}
+      />
       <span className="font-label-md text-xs text-on-surface font-medium truncate">
         {label}
       </span>

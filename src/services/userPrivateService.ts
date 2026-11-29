@@ -1,5 +1,10 @@
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 
+export const CURRENT_TOUR_VERSION = 1;
+
+const LOCAL_TOUR_VERSION_PREFIX = 'wilddex_tour_version_';
+const PENDING_TOUR_VERSION_PREFIX = 'wilddex_tour_pending_';
+
 export interface FavoriteSpeciesItem {
   id: number;
   commonName: string;
@@ -16,6 +21,7 @@ export interface UserPrivateData {
   homeLat: number | null;
   homeLng: number | null;
   homeLabel: string;
+  tourVersion: number;
 }
 
 export interface SaveUserPrivatePayload {
@@ -26,10 +32,54 @@ export interface SaveUserPrivatePayload {
   homeLat: number | null;
   homeLng: number | null;
   homeLabel?: string;
+  tourVersion?: number;
 }
 
 const USER_PRIVATE_COLUMNS =
-  'user_id, interests, favorite_species, onboarding_done, location_consent, home_lat, home_lng, home_label';
+  'user_id, interests, favorite_species, onboarding_done, location_consent, home_lat, home_lng, home_label, tour_version';
+
+export function getLocalTourVersion(userId: string): number {
+  if (!userId) return 0;
+  try {
+    const raw = localStorage.getItem(`${LOCAL_TOUR_VERSION_PREFIX}${userId}`);
+    const parsed = raw ? Number(raw) : 0;
+    return Number.isFinite(parsed) ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function setLocalTourVersion(userId: string, version: number): void {
+  if (!userId) return;
+  try {
+    localStorage.setItem(`${LOCAL_TOUR_VERSION_PREFIX}${userId}`, String(version));
+  } catch {}
+}
+
+export function getPendingTourVersion(userId: string): number {
+  if (!userId) return 0;
+  try {
+    const raw = localStorage.getItem(`${PENDING_TOUR_VERSION_PREFIX}${userId}`);
+    const parsed = raw ? Number(raw) : 0;
+    return Number.isFinite(parsed) ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function setPendingTourVersion(userId: string, version: number): void {
+  if (!userId) return;
+  try {
+    localStorage.setItem(`${PENDING_TOUR_VERSION_PREFIX}${userId}`, String(version));
+  } catch {}
+}
+
+export function clearPendingTourVersion(userId: string): void {
+  if (!userId) return;
+  try {
+    localStorage.removeItem(`${PENDING_TOUR_VERSION_PREFIX}${userId}`);
+  } catch {}
+}
 
 export function roundCoordTo2Decimals(value: number | null | undefined): number | null {
   if (typeof value !== 'number' || Number.isNaN(value)) return null;
@@ -108,12 +158,17 @@ export async function fetchMyUserPrivate(): Promise<UserPrivateData | null> {
         homeLat: null,
         homeLng: null,
         homeLabel: '',
+        tourVersion: 0,
       };
     }
 
     const locationConsent = Boolean(data.location_consent);
     const homeLat = locationConsent ? roundCoordTo2Decimals(data.home_lat) : null;
     const homeLng = locationConsent ? roundCoordTo2Decimals(data.home_lng) : null;
+    const parsedTourVersion =
+      typeof data.tour_version === 'number' && Number.isFinite(data.tour_version)
+        ? data.tour_version
+        : Number(data.tour_version) || 0;
 
     return {
       userId: data.user_id,
@@ -127,6 +182,7 @@ export async function fetchMyUserPrivate(): Promise<UserPrivateData | null> {
       homeLng,
       homeLabel:
         locationConsent && typeof data.home_label === 'string' ? data.home_label.trim() : '',
+      tourVersion: parsedTourVersion,
     };
   } catch (err) {
     console.error('Exception reading user_private:', err);
@@ -155,7 +211,7 @@ export async function upsertMyUserPrivate(
   const roundedLng = payload.locationConsent ? roundCoordTo2Decimals(payload.homeLng) : null;
   const cleanLabel = payload.locationConsent ? (payload.homeLabel || '').trim() : '';
 
-  const row = {
+  const row: Record<string, any> = {
     user_id: signedInUserId,
     interests: payload.interests,
     favorite_species: payload.favoriteSpecies,
@@ -166,6 +222,10 @@ export async function upsertMyUserPrivate(
     home_label: cleanLabel,
   };
 
+  if (typeof payload.tourVersion === 'number' && Number.isFinite(payload.tourVersion)) {
+    row.tour_version = payload.tourVersion;
+  }
+
   const { error } = await supabase
     .from('user_private')
     .upsert([row], { onConflict: 'user_id' });
@@ -174,6 +234,11 @@ export async function upsertMyUserPrivate(
     console.error('Supabase upsert user_private error:', error);
     throw new Error(error.message || 'Could not save your preferences.');
   }
+
+  const resolvedTourVersion =
+    typeof payload.tourVersion === 'number' && Number.isFinite(payload.tourVersion)
+      ? payload.tourVersion
+      : getLocalTourVersion(signedInUserId);
 
   return {
     userId: signedInUserId,
@@ -184,5 +249,76 @@ export async function upsertMyUserPrivate(
     homeLat: roundedLat,
     homeLng: roundedLng,
     homeLabel: cleanLabel,
+    tourVersion: resolvedTourVersion,
   };
 }
+
+/**
+ * Save user_private.tour_version on finish or skip, keeping a localStorage copy
+ * and queuing a silent retry if the network write fails.
+ */
+export async function saveUserTourVersion(
+  userId: string,
+  version: number = CURRENT_TOUR_VERSION
+): Promise<boolean> {
+  if (!userId) return false;
+  setLocalTourVersion(userId, version);
+
+  if (!isSupabaseConfigured) {
+    setPendingTourVersion(userId, version);
+    return false;
+  }
+
+  try {
+    const { error } = await supabase
+      .from('user_private')
+      .upsert([{ user_id: userId, tour_version: version }], { onConflict: 'user_id' });
+
+    if (error) {
+      setPendingTourVersion(userId, version);
+      return false;
+    }
+
+    clearPendingTourVersion(userId);
+    return true;
+  } catch {
+    setPendingTourVersion(userId, version);
+    return false;
+  }
+}
+
+/**
+ * Quietly retries saving tour_version if a previous save failed offline.
+ */
+export async function syncPendingTourVersionIfNeeded(
+  userId: string,
+  remoteTourVersion: number
+): Promise<number> {
+  if (!userId) return remoteTourVersion;
+
+  if (remoteTourVersion >= CURRENT_TOUR_VERSION) {
+    setLocalTourVersion(userId, remoteTourVersion);
+    clearPendingTourVersion(userId);
+    return remoteTourVersion;
+  }
+
+  const pendingVersion = getPendingTourVersion(userId);
+  if (pendingVersion > remoteTourVersion && isSupabaseConfigured) {
+    try {
+      const { error } = await supabase
+        .from('user_private')
+        .upsert([{ user_id: userId, tour_version: pendingVersion }], {
+          onConflict: 'user_id',
+        });
+      if (!error) {
+        setLocalTourVersion(userId, pendingVersion);
+        clearPendingTourVersion(userId);
+        return pendingVersion;
+      }
+    } catch {}
+    return pendingVersion;
+  }
+
+  return Math.max(remoteTourVersion, getLocalTourVersion(userId));
+}
+

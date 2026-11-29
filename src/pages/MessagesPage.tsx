@@ -10,6 +10,7 @@ import {
   fetchMutualFriends,
   startConversation,
 } from '../services/chatService';
+import { Avatar } from '../components/common/Avatar';
 
 function formatShortRelativeTime(isoDate: string): string {
   if (!isoDate) return '';
@@ -267,17 +268,13 @@ export const MessagesPage: React.FC = () => {
                 }`}
               >
                 <div className="relative shrink-0">
-                  {conv.otherAvatarUrl ? (
-                    <img
-                      src={conv.otherAvatarUrl}
-                      alt={conv.otherUsername}
-                      className="w-12 h-12 rounded-full object-cover ring-2 ring-primary-fixed"
-                    />
-                  ) : (
-                    <div className="w-12 h-12 rounded-full bg-primary-container text-on-primary-container flex items-center justify-center font-bold text-lg ring-2 ring-primary-fixed">
-                      {initial}
-                    </div>
-                  )}
+                  <Avatar
+                    src={conv.otherAvatarUrl}
+                    name={conv.otherDisplayName || conv.otherUsername}
+                    alt={conv.otherUsername}
+                    size="lg"
+                    ring
+                  />
                 </div>
 
                 <div className="flex-1 min-w-0">
@@ -444,17 +441,13 @@ export const MessagesPage: React.FC = () => {
                       className="w-full p-2.5 rounded-2xl hover:bg-surface-container flex items-center justify-between gap-3 text-left transition-colors disabled:opacity-60"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        {friend.avatarUrl ? (
-                          <img
-                            src={friend.avatarUrl}
-                            alt={friend.username}
-                            className="w-11 h-11 rounded-full object-cover ring-2 ring-primary-fixed shrink-0"
-                          />
-                        ) : (
-                          <div className="w-11 h-11 rounded-full bg-primary-container text-on-primary-container flex items-center justify-center font-bold text-base shrink-0">
-                            {initial}
-                          </div>
-                        )}
+                        <Avatar
+                          src={friend.avatarUrl}
+                          name={friend.displayName || friend.username}
+                          alt={friend.username}
+                          className="w-11 h-11 text-base"
+                          ring
+                        />
                         <div className="min-w-0">
                           <p className="font-label-md text-sm font-bold text-on-surface truncate">
                             {friend.username}

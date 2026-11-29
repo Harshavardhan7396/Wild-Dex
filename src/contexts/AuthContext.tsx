@@ -4,6 +4,7 @@ import type { User as SupabaseUser } from '@supabase/supabase-js';
 import {
   FavoriteSpeciesItem,
   fetchMyUserPrivate,
+  syncPendingTourVersionIfNeeded,
   upsertMyUserPrivate,
 } from '../services/userPrivateService';
 
@@ -32,6 +33,7 @@ export interface OnboardingSavePayload {
 
 export interface UserProfile {
   id: string;
+  username?: string;
   email: string;
   displayName: string;
   photoURL: string;
@@ -49,6 +51,7 @@ export interface UserProfile {
   favoriteTaxa?: string;
   bio?: string;
   location?: string;
+  tourVersion?: number;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -69,6 +72,8 @@ interface AuthContextType {
   signInWithEmail: (email: string, password: string) => Promise<AuthUser | null>;
   logout: () => Promise<void>;
   updateUserProfile: (data: Partial<UserProfile>) => Promise<void>;
+  applyLocalProfileUpdate: (data: Partial<UserProfile>) => void;
+  refreshUserProfile: () => Promise<void>;
   saveOnboardingPreferences: (payload: OnboardingSavePayload) => Promise<void>;
   dismissSpeciesInterest: (taxonId: number) => Promise<void>;
   resetDismissedSpecies: () => Promise<void>;
@@ -157,6 +162,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const onboardingDone = privateData?.onboardingDone === true;
+      const tourVersion = await syncPendingTourVersionIfNeeded(
+        authUser.id,
+        privateData?.tourVersion ?? 0
+      );
       const interests = privateData?.interests ?? [];
       const favoriteSpecies = privateData?.favoriteSpecies ?? [];
       const locationConsent = Boolean(privateData?.locationConsent);
@@ -171,8 +180,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           : 'Location not set';
 
       if (data) {
-        const resolvedName = data.display_name || authUser.displayName;
-        const resolvedPhoto = data.avatar_url || authUser.photoURL;
+        const resolvedUsername =
+          typeof data.username === 'string' && data.username.trim()
+            ? data.username.trim()
+            : '';
+        const resolvedName = data.display_name || resolvedUsername || authUser.displayName;
+        const resolvedPhoto =
+          data.avatar_url !== undefined && data.avatar_url !== null
+            ? String(data.avatar_url)
+            : '';
         const localDismissed = getLocalNotInterestedIds(authUser.id);
 
         setCurrentUser((prev) =>
@@ -180,15 +196,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             ? {
                 ...prev,
                 displayName: resolvedName || prev.displayName,
-                photoURL: resolvedPhoto !== undefined ? resolvedPhoto : prev.photoURL,
+                photoURL: resolvedPhoto,
               }
             : prev
         );
         setUserProfile({
           id: data.id,
+          username: resolvedUsername,
           email: authUser.email || '',
           displayName: resolvedName || 'Nature Explorer',
-          photoURL: resolvedPhoto || '',
+          photoURL: resolvedPhoto,
           isPublic: data.is_public !== false,
           onboardingCompleted: onboardingDone,
           onboardingDone,
@@ -201,8 +218,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           notInterestedIds: localDismissed,
           experienceLevel: 'enthusiast',
           favoriteTaxa: interests.length > 0 ? interests.join(', ') : 'All Kingdoms',
-          bio: data.bio || 'Exploring biodiversity with WildDex.',
+          bio: typeof data.bio === 'string' ? data.bio : '',
           location: locationSummary,
+          tourVersion,
           createdAt: data.created_at,
           updatedAt: data.created_at,
         });
@@ -211,6 +229,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // Upsert initial public profile if trigger has not executed yet
         const initialProfile: UserProfile = {
           id: authUser.id,
+          username: '',
           email: authUser.email || '',
           displayName: authUser.displayName || 'Nature Explorer',
           photoURL: authUser.photoURL || '',
@@ -228,6 +247,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           favoriteTaxa: interests.length > 0 ? interests.join(', ') : 'All Kingdoms',
           bio: 'Exploring biodiversity with WildDex.',
           location: locationSummary,
+          tourVersion,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         };
@@ -453,6 +473,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const applyLocalProfileUpdate = (data: Partial<UserProfile>) => {
+    setUserProfile((prev) => (prev ? { ...prev, ...data } : null));
+    if (data.displayName !== undefined || data.photoURL !== undefined) {
+      setCurrentUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              displayName: data.displayName !== undefined ? data.displayName : prev.displayName,
+              photoURL: data.photoURL !== undefined ? data.photoURL : prev.photoURL,
+            }
+          : null
+      );
+    }
+  };
+
+  const refreshUserProfile = async () => {
+    if (!currentUser) return;
+    await fetchUserProfile(currentUser);
+  };
+
   const updateUserProfile = async (data: Partial<UserProfile>) => {
     if (!currentUser) return;
     try {
@@ -476,7 +516,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
-      setUserProfile((prev) => (prev ? { ...prev, ...data } : null));
+      applyLocalProfileUpdate(data);
     } catch (error) {
       console.error('Error updating user profile:', error);
       throw error;
@@ -546,6 +586,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         signInWithEmail,
         logout,
         updateUserProfile,
+        applyLocalProfileUpdate,
+        refreshUserProfile,
         saveOnboardingPreferences,
         dismissSpeciesInterest,
         resetDismissedSpecies,

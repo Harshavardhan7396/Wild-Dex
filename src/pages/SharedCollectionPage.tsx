@@ -20,6 +20,8 @@ import {
   removeSharedAlbumItem,
 } from '../services/sharedAlbumService';
 
+import { Avatar } from '../components/common/Avatar';
+
 const ROLE_LABELS: Record<AlbumRole, string> = {
   owner: 'Owner',
   editor: 'Editor',
@@ -30,35 +32,6 @@ const ROLE_BADGE_CLASSES: Record<AlbumRole, string> = {
   owner: 'bg-primary text-on-primary',
   editor: 'bg-secondary-container text-on-secondary-container',
   viewer: 'bg-surface-container text-on-surface-variant',
-};
-
-const AvatarCircle: React.FC<{
-  avatarUrl?: string;
-  name: string;
-  sizeClass?: string;
-}> = ({ avatarUrl, name, sizeClass = 'w-9 h-9' }) => {
-  const [failed, setFailed] = useState(false);
-  const initial = (name.trim().charAt(0) || 'E').toUpperCase();
-
-  if (avatarUrl && !failed) {
-    return (
-      <img
-        alt={name}
-        src={avatarUrl}
-        onError={() => setFailed(true)}
-        className={`${sizeClass} rounded-full object-cover shrink-0 bg-surface-container`}
-      />
-    );
-  }
-
-  return (
-    <div
-      aria-label={name}
-      className={`${sizeClass} rounded-full bg-primary-container text-on-primary-container font-bold text-xs flex items-center justify-center shrink-0 select-none`}
-    >
-      {initial}
-    </div>
-  );
 };
 
 export const SharedCollectionPage: React.FC = () => {
@@ -808,10 +781,10 @@ export const SharedCollectionPage: React.FC = () => {
                         to={`/u/${encodeURIComponent(member.profile.username)}`}
                         className="flex items-center gap-2.5 min-w-0 flex-1 group"
                       >
-                        <AvatarCircle
-                          avatarUrl={member.profile.avatarUrl}
+                        <Avatar
+                          src={member.profile.avatarUrl}
                           name={member.profile.displayName || member.profile.username}
-                          sizeClass="w-9 h-9"
+                          className="w-9 h-9 text-xs"
                         />
                         <div className="min-w-0 flex-1">
                           <p className="font-label-md text-label-md font-bold text-on-surface group-hover:text-primary transition-colors truncate">

@@ -10,37 +10,9 @@ import {
   formatCountdown,
 } from '../services/challengeService';
 
+import { Avatar } from '../components/common/Avatar';
+
 const TOP_LIST_LIMIT = 10;
-
-const AvatarCircle: React.FC<{
-  avatarUrl?: string;
-  name: string;
-  sizeClass?: string;
-  ringClass?: string;
-}> = ({ avatarUrl, name, sizeClass = 'w-9 h-9', ringClass = '' }) => {
-  const [imgFailed, setImgFailed] = useState(false);
-  const initial = (name.trim().charAt(0) || 'E').toUpperCase();
-
-  if (avatarUrl && !imgFailed) {
-    return (
-      <img
-        alt={name}
-        src={avatarUrl}
-        onError={() => setImgFailed(true)}
-        className={`${sizeClass} rounded-full object-cover shrink-0 bg-surface-container ${ringClass}`}
-      />
-    );
-  }
-
-  return (
-    <div
-      aria-label={name}
-      className={`${sizeClass} rounded-full bg-primary-container text-on-primary-container font-bold flex items-center justify-center shrink-0 select-none ${ringClass}`}
-    >
-      {initial}
-    </div>
-  );
-};
 
 export const LeaderboardPage: React.FC = () => {
   const navigate = useNavigate();
@@ -426,10 +398,10 @@ export const LeaderboardPage: React.FC = () => {
                       to={`/u/${encodeURIComponent(entry.username)}`}
                       className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 group"
                     >
-                      <AvatarCircle
-                        avatarUrl={entry.avatarUrl}
+                      <Avatar
+                        src={entry.avatarUrl}
                         name={entry.displayName || entry.username}
-                        sizeClass="w-9 h-9"
+                        className="w-9 h-9 text-sm"
                       />
                       <div className="min-w-0 flex-1">
                         <p className="font-label-md text-label-md font-bold truncate group-hover:text-primary transition-colors">
@@ -470,10 +442,10 @@ export const LeaderboardPage: React.FC = () => {
                       to={`/u/${encodeURIComponent(myRowOutsideTop.username)}`}
                       className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 group"
                     >
-                      <AvatarCircle
-                        avatarUrl={myRowOutsideTop.avatarUrl}
+                      <Avatar
+                        src={myRowOutsideTop.avatarUrl}
                         name={myRowOutsideTop.displayName || myRowOutsideTop.username}
-                        sizeClass="w-9 h-9"
+                        className="w-9 h-9 text-sm"
                       />
                       <div className="min-w-0 flex-1">
                         <p className="font-label-md text-label-md font-bold truncate group-hover:text-primary transition-colors">

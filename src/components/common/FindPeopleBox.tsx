@@ -4,6 +4,7 @@ import {
   PersonSearchResult,
   searchPeople,
 } from '../../services/publicProfileService';
+import { Avatar } from './Avatar';
 
 interface FindPeopleBoxProps {
   className?: string;
@@ -20,7 +21,7 @@ export const FindPeopleBox: React.FC<FindPeopleBoxProps> = ({ className = '' }) 
   // 300ms debounce
   useEffect(() => {
     const trimmed = query.trim();
-    if (!trimmed) {
+    if (trimmed.length < 2) {
       setDebouncedQuery('');
       setResults([]);
       setError(null);
@@ -36,7 +37,7 @@ export const FindPeopleBox: React.FC<FindPeopleBoxProps> = ({ className = '' }) 
   }, [query]);
 
   const runSearch = useCallback(async (q: string) => {
-    if (!q.trim()) {
+    if (q.trim().length < 2) {
       setResults([]);
       setError(null);
       setLoading(false);
@@ -104,20 +105,29 @@ export const FindPeopleBox: React.FC<FindPeopleBoxProps> = ({ className = '' }) 
           </span>
           <span>Find people</span>
         </label>
-        {query.trim() && (
-          <button
-            type="button"
-            onClick={() => {
-              setQuery('');
-              setDebouncedQuery('');
-              setResults([]);
-              setError(null);
-            }}
-            className="font-label-sm text-label-sm text-on-surface-variant hover:text-on-surface"
+        <div className="flex items-center gap-2.5 shrink-0">
+          {query.trim() && (
+            <button
+              type="button"
+              onClick={() => {
+                setQuery('');
+                setDebouncedQuery('');
+                setResults([]);
+                setError(null);
+              }}
+              className="font-label-sm text-label-sm text-on-surface-variant hover:text-on-surface"
+            >
+              Clear
+            </button>
+          )}
+          <Link
+            to="/people"
+            className="font-label-sm text-xs font-semibold text-primary hover:underline flex items-center gap-0.5"
           >
-            Clear
-          </button>
-        )}
+            <span>Open search</span>
+            <span className="material-symbols-outlined text-[14px]">arrow_forward</span>
+          </Link>
+        </div>
       </div>
 
       <div className="relative">
@@ -182,17 +192,12 @@ export const FindPeopleBox: React.FC<FindPeopleBoxProps> = ({ className = '' }) 
                     className="flex items-center justify-between gap-2.5 p-2 rounded-xl bg-surface-container hover:bg-surface-container-high transition-colors"
                   >
                     <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                      {person.avatarUrl ? (
-                        <img
-                          src={person.avatarUrl}
-                          alt={person.username}
-                          className="w-8 h-8 rounded-full object-cover shrink-0 border border-outline-variant/20"
-                        />
-                      ) : (
-                        <div className="w-8 h-8 rounded-full bg-primary-container text-on-primary-container flex items-center justify-center font-bold text-xs shrink-0">
-                          {initial}
-                        </div>
-                      )}
+                      <Avatar
+                        src={person.avatarUrl}
+                        name={person.displayName || person.username}
+                        alt={person.username}
+                        size="sm"
+                      />
                       <span className="font-label-md text-label-md font-semibold text-on-surface truncate">
                         {person.username}
                       </span>

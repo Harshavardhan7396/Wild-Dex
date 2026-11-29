@@ -102,7 +102,10 @@ export const ExplorePage: React.FC = () => {
       {/* Search Bar & Group Chips */}
       <section className="px-3 sm:px-margin pt-space-sm pb-space-xs flex flex-col gap-space-sm">
         <div className="flex items-center gap-2 sm:gap-space-sm w-full">
-          <div className="flex-1 min-w-0 flex items-center h-12 px-3 sm:px-space-md bg-surface-container rounded-full shadow-sm focus-within:bg-surface-container-lowest focus-within:shadow-md transition-all">
+          <div
+            data-tour="species-search"
+            className="flex-1 min-w-0 flex items-center h-12 px-3 sm:px-space-md bg-surface-container rounded-full shadow-sm focus-within:bg-surface-container-lowest focus-within:shadow-md transition-all"
+          >
             <span className="material-symbols-outlined text-secondary text-[22px] shrink-0">
               search
             </span>

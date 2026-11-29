@@ -1,18 +1,22 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import {
   FollowListKind,
+  PUBLIC_SITE_URL,
+  ProfileHighlightAlbum,
   PublicProfileData,
   PublicUserPost,
   PublicCollectionItem,
   UserRelationship,
   getProfileByUsername,
+  fetchMyCommunityPosts,
+  fetchProfileHighlightAlbums,
   fetchPublicUserPosts,
   fetchPublicUserCollection,
-  fetchIsFollowingUser,
   fetchRelationship,
-  toggleFollowUser,
+  followUser,
+  unfollowUser,
   blockUser,
   reportUser,
 } from '../services/publicProfileService';
@@ -20,6 +24,10 @@ import {
   FollowListSheet,
   FollowCountsDelta,
 } from '../components/profile/FollowListSheet';
+import { ProfileHeaderCard } from '../components/profile/ProfileHeaderCard';
+import { PostsPhotoGrid } from '../components/profile/PostsPhotoGrid';
+import { EditProfileModal } from '../components/profile/EditProfileModal';
+import { CreateAlbumModal } from '../components/collection/CreateAlbumModal';
 import { startConversation } from '../services/chatService';
 import {
   AskQuestion,
@@ -32,7 +40,6 @@ import {
   ProfileAnswersTab,
   ProfileQuestionsTab,
 } from '../components/ask/ProfileAskTabs';
-import { GroupIcon } from '../components/groups/GroupIcon';
 import {
   JoinedGroupSummary,
   fetchUserJoinedGroups,
@@ -45,22 +52,12 @@ const REPORT_REASONS = [
   'Inappropriate content or photos',
 ];
 
-function formatRelativeDate(isoDate: string): string {
-  if (!isoDate) return '';
-  const date = new Date(isoDate);
-  if (Number.isNaN(date.getTime())) return '';
-  const diffSec = Math.floor((Date.now() - date.getTime()) / 1000);
-  if (diffSec < 60) return 'Just now';
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-  if (diffSec < 604800) return `${Math.floor(diffSec / 86400)}d ago`;
-  return date.toLocaleDateString();
-}
+type PublicProfileTab = 'posts' | 'collection' | 'questions' | 'answers';
 
 export const PublicProfilePage: React.FC = () => {
   const { username = '' } = useParams<{ username: string }>();
   const navigate = useNavigate();
-  const { currentUser, setAuthModalOpen } = useAuth();
+  const { currentUser, setAuthModalOpen, applyLocalProfileUpdate } = useAuth();
 
   const [profile, setProfile] = useState<PublicProfileData | null>(null);
   const [notFound, setNotFound] = useState(false);
@@ -76,7 +73,7 @@ export const PublicProfilePage: React.FC = () => {
   const [followBusy, setFollowBusy] = useState(false);
   const [followError, setFollowError] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'posts' | 'collection' | 'questions' | 'answers'>('posts');
+  const [activeTab, setActiveTab] = useState<PublicProfileTab>('posts');
 
   const [posts, setPosts] = useState<PublicUserPost[]>([]);
   const [postsLoading, setPostsLoading] = useState(false);
@@ -94,16 +91,19 @@ export const PublicProfilePage: React.FC = () => {
   const [userAnswers, setUserAnswers] = useState<ProfileAskAnswer[]>([]);
   const [answersLoading, setAnswersLoading] = useState(false);
   const [answersError, setAnswersError] = useState<string | null>(null);
-  const [joinedGroups, setJoinedGroups] = useState<JoinedGroupSummary[]>([]);
 
-  // Follow sheet state
+  const [joinedGroups, setJoinedGroups] = useState<JoinedGroupSummary[]>([]);
+  const [highlights, setHighlights] = useState<ProfileHighlightAlbum[]>([]);
+
+  // Sheets & Modals
   const [followSheetOpen, setFollowSheetOpen] = useState(false);
   const [followSheetTab, setFollowSheetTab] = useState<FollowListKind>('followers');
+  const [editProfileOpen, setEditProfileOpen] = useState(false);
+  const [createAlbumOpen, setCreateAlbumOpen] = useState(false);
 
-  // More menu (⋯), Block, Report, and Message dialogs
-  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [confirmBlockOpen, setConfirmBlockOpen] = useState(false);
   const [blockBusy, setBlockBusy] = useState(false);
+  const [confirmCancelRequestOpen, setConfirmCancelRequestOpen] = useState(false);
 
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [reportReason, setReportReason] = useState(REPORT_REASONS[0]);
@@ -114,20 +114,25 @@ export const PublicProfilePage: React.FC = () => {
   const [messageBusy, setMessageBusy] = useState(false);
   const [actionToast, setActionToast] = useState<string | null>(null);
 
+  const tabsRef = useRef<HTMLDivElement | null>(null);
+
   const isOwnProfile = Boolean(
-    currentUser && profile && currentUser.id === profile.id
+    profile && (profile.isMe || (currentUser && currentUser.id === profile.id))
   );
+  const canViewProfile = Boolean(profile && (profile.canView || isOwnProfile));
 
   const showToast = (msg: string) => {
     setActionToast(msg);
     setTimeout(() => setActionToast(null), 3000);
   };
 
-  const loadPosts = useCallback(async (targetUserId: string) => {
+  const loadPosts = useCallback(async (targetUserId: string, asSelf: boolean) => {
     setPostsLoading(true);
     setPostsError(null);
     try {
-      const data = await fetchPublicUserPosts(targetUserId);
+      const data = asSelf
+        ? await fetchMyCommunityPosts(targetUserId)
+        : await fetchPublicUserPosts(targetUserId);
       setPosts(data);
     } catch (err: any) {
       setPostsError(err?.message || 'Could not load posts.');
@@ -175,10 +180,32 @@ export const PublicProfilePage: React.FC = () => {
     }
   }, []);
 
+  const loadHighlights = useCallback(async (userId: string) => {
+    try {
+      const list = await fetchProfileHighlightAlbums(userId);
+      setHighlights(list);
+    } catch {
+      setHighlights([]);
+    }
+  }, []);
+
   const loadRelationshipState = useCallback(
-    async (targetUserId: string) => {
+    async (
+      targetUserId: string,
+      seed?: {
+        iFollow: boolean;
+        followsMe: boolean;
+        requested: boolean;
+        iBlocked: boolean;
+      }
+    ) => {
       if (!currentUser || !targetUserId || currentUser.id === targetUserId) {
-        setRelationship({ iFollow: false, followsMe: false, isBlocked: false });
+        setRelationship({
+          iFollow: false,
+          followsMe: false,
+          requested: false,
+          isBlocked: false,
+        });
         setRelationshipError(null);
         return;
       }
@@ -186,19 +213,59 @@ export const PublicProfilePage: React.FC = () => {
       setRelationshipError(null);
       try {
         const rel = await fetchRelationship(targetUserId);
-        setRelationship(rel);
+        const iFollow = rel.iFollow ?? seed?.iFollow ?? false;
+        setRelationship({
+          iFollow,
+          followsMe: rel.followsMe ?? seed?.followsMe ?? false,
+          requested: iFollow ? false : Boolean(rel.requested ?? seed?.requested),
+          iBlocked: rel.iBlocked ?? seed?.iBlocked ?? false,
+          blockedMe: rel.blockedMe,
+          isBlocked: Boolean(rel.isBlocked || seed?.iBlocked),
+        });
       } catch (err: any) {
-        console.warn('relationship RPC failed, falling back to user_follows check:', err);
-        setRelationshipError(err?.message || 'Could not load relationship status.');
-        try {
-          const following = await fetchIsFollowingUser(currentUser.id, targetUserId);
-          setRelationship({ iFollow: following, followsMe: false, isBlocked: false });
-        } catch {
-          setRelationship({ iFollow: false, followsMe: false, isBlocked: false });
+        console.warn('relationship RPC failed, keeping get_profile relationship fields:', err);
+        if (seed) {
+          setRelationship({
+            iFollow: seed.iFollow,
+            followsMe: seed.followsMe,
+            requested: seed.requested && !seed.iFollow,
+            iBlocked: seed.iBlocked,
+            isBlocked: seed.iBlocked,
+          });
+        } else {
+          setRelationshipError(err?.message || 'Could not load relationship status.');
         }
       }
     },
     [currentUser?.id]
+  );
+
+  const loadVisibleProfileContent = useCallback(
+    async (targetUserId: string, asSelf: boolean) => {
+      fetchHelperCount(targetUserId)
+        .then((count) => setHelperCount(count))
+        .catch(() => setHelperCount(0));
+
+      fetchUserJoinedGroups(targetUserId)
+        .then((groups) => setJoinedGroups(groups))
+        .catch(() => setJoinedGroups([]));
+
+      if (asSelf) {
+        loadHighlights(targetUserId);
+      }
+
+      setActiveTab('posts');
+      const tasks: Promise<void>[] = [
+        loadPosts(targetUserId, asSelf),
+        loadUserQuestions(targetUserId),
+        loadUserAnswers(targetUserId),
+      ];
+      if (asSelf) {
+        tasks.push(loadCollection(targetUserId));
+      }
+      await Promise.all(tasks);
+    },
+    [loadPosts, loadUserQuestions, loadUserAnswers, loadHighlights, loadCollection]
   );
 
   const loadProfile = useCallback(async () => {
@@ -215,12 +282,13 @@ export const PublicProfilePage: React.FC = () => {
     setNotFound(false);
     setFollowError(null);
     setRelationshipError(null);
-    setMoreMenuOpen(false);
+    setConfirmCancelRequestOpen(false);
     setPosts([]);
     setCollectionItems([]);
     setUserQuestions([]);
     setUserAnswers([]);
     setJoinedGroups([]);
+    setHighlights([]);
     setHelperCount(0);
     setPostsError(null);
     setCollectionError(null);
@@ -237,41 +305,36 @@ export const PublicProfilePage: React.FC = () => {
 
       setProfile(loaded);
 
-      const isSelf = Boolean(currentUser && currentUser.id === loaded.id);
+      const isSelf = Boolean(
+        loaded.isMe || (currentUser && currentUser.id === loaded.id)
+      );
+      const canSeeContent = Boolean(loaded.canView || isSelf);
 
-      // Load relationship when signed in and viewing someone else
       if (currentUser && !isSelf && loaded.id) {
-        await loadRelationshipState(loaded.id);
+        setRelationship({
+          iFollow: loaded.iFollow,
+          followsMe: loaded.followsMe,
+          requested: loaded.requested && !loaded.iFollow,
+          iBlocked: loaded.iBlocked,
+          isBlocked: loaded.iBlocked,
+        });
+        await loadRelationshipState(loaded.id, {
+          iFollow: loaded.iFollow,
+          followsMe: loaded.followsMe,
+          requested: loaded.requested,
+          iBlocked: loaded.iBlocked,
+        });
       } else {
-        setRelationship({ iFollow: false, followsMe: false, isBlocked: false });
+        setRelationship({
+          iFollow: false,
+          followsMe: false,
+          requested: false,
+          isBlocked: false,
+        });
       }
 
-      fetchHelperCount(loaded.id)
-        .then((count) => setHelperCount(count))
-        .catch(() => setHelperCount(0));
-
-      // Only load public posts, collection, Q&A, and joined groups for public profiles or own profile
-      if (loaded.isPublic || isSelf) {
-        fetchUserJoinedGroups(loaded.id)
-          .then((groups) => setJoinedGroups(groups))
-          .catch(() => setJoinedGroups([]));
-      }
-
-      if (loaded.isPublic) {
-        setActiveTab('posts');
-        await Promise.all([
-          loadPosts(loaded.id),
-          loadCollection(loaded.id),
-          loadUserQuestions(loaded.id),
-          loadUserAnswers(loaded.id),
-        ]);
-      } else if (isSelf) {
-        setActiveTab('posts');
-        await Promise.all([
-          loadPosts(loaded.id),
-          loadUserQuestions(loaded.id),
-          loadUserAnswers(loaded.id),
-        ]);
+      if (canSeeContent) {
+        await loadVisibleProfileContent(loaded.id, isSelf);
       }
     } catch (err: any) {
       setProfileError(err?.message || 'Could not load profile.');
@@ -279,62 +342,174 @@ export const PublicProfilePage: React.FC = () => {
     } finally {
       setLoadingProfile(false);
     }
-  }, [username, currentUser?.id, loadPosts, loadCollection, loadUserQuestions, loadUserAnswers, loadRelationshipState]);
+  }, [
+    username,
+    currentUser?.id,
+    loadRelationshipState,
+    loadVisibleProfileContent,
+  ]);
 
   useEffect(() => {
     loadProfile();
   }, [loadProfile]);
 
-  const handleToggleFollow = async () => {
+  const handleFollow = async () => {
     if (!profile || isOwnProfile || followBusy) return;
     if (!currentUser) {
       setAuthModalOpen(true);
       return;
     }
 
+    const prevRel = relationship;
+    const prevProfile = profile;
+
     setFollowBusy(true);
     setFollowError(null);
-    const currentlyFollowing = relationship.iFollow;
-    const optimisticNext = !currentlyFollowing;
 
-    // Optimistic update
-    setRelationship((prev) => ({ ...prev, iFollow: optimisticNext }));
+    try {
+      const status = await followUser(profile.id);
+      if (status === 'following') {
+        setRelationship((prev) => ({
+          ...prev,
+          iFollow: true,
+          requested: false,
+        }));
+        setProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                iFollow: true,
+                requested: false,
+                canView: true,
+                followersCount: prev.followersCount + (prevRel.iFollow ? 0 : 1),
+              }
+            : prev
+        );
+        if (!prevProfile.canView) {
+          loadVisibleProfileContent(profile.id, false);
+        }
+      } else {
+        setRelationship((prev) => ({
+          ...prev,
+          iFollow: false,
+          requested: true,
+        }));
+        setProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                iFollow: false,
+                requested: true,
+              }
+            : prev
+        );
+      }
+    } catch (err: any) {
+      setRelationship(prevRel);
+      setProfile(prevProfile);
+      setFollowError(err?.message || 'Could not follow user.');
+    } finally {
+      setFollowBusy(false);
+    }
+  };
+
+  const handleUnfollow = async () => {
+    if (!profile || isOwnProfile || followBusy) return;
+    if (!currentUser) {
+      setAuthModalOpen(true);
+      return;
+    }
+
+    const prevRel = relationship;
+    const prevProfile = profile;
+
+    setFollowBusy(true);
+    setFollowError(null);
+
+    const nextCanView = profile.isPublic;
+    setRelationship((prev) => ({ ...prev, iFollow: false, requested: false }));
     setProfile((prev) =>
       prev
         ? {
             ...prev,
-            followersCount: Math.max(
-              0,
-              prev.followersCount + (currentlyFollowing ? -1 : 1)
-            ),
+            iFollow: false,
+            requested: false,
+            canView: nextCanView,
+            followersCount: prevRel.iFollow
+              ? Math.max(0, prev.followersCount - 1)
+              : prev.followersCount,
           }
         : prev
     );
 
     try {
-      const nextState = await toggleFollowUser({
-        followerId: currentUser.id,
-        followingId: profile.id,
-        currentlyFollowing,
-      });
-      setRelationship((prev) => ({ ...prev, iFollow: nextState }));
+      await unfollowUser(profile.id);
+      if (!nextCanView) {
+        setPosts([]);
+        setUserQuestions([]);
+        setUserAnswers([]);
+        setJoinedGroups([]);
+        setHelperCount(0);
+      }
     } catch (err: any) {
-      // Roll back optimistic update on failure
-      setRelationship((prev) => ({ ...prev, iFollow: currentlyFollowing }));
-      setProfile((prev) =>
-        prev
-          ? {
-              ...prev,
-              followersCount: Math.max(
-                0,
-                prev.followersCount + (currentlyFollowing ? 1 : -1)
-              ),
-            }
-          : prev
-      );
-      setFollowError(err?.message || 'Could not update follow status.');
+      setRelationship(prevRel);
+      setProfile(prevProfile);
+      setFollowError(err?.message || 'Could not unfollow user.');
     } finally {
       setFollowBusy(false);
+    }
+  };
+
+  const handleConfirmCancelRequest = async () => {
+    if (!profile || isOwnProfile || followBusy) return;
+    if (!currentUser) {
+      setConfirmCancelRequestOpen(false);
+      setAuthModalOpen(true);
+      return;
+    }
+
+    const prevRel = relationship;
+    const prevProfile = profile;
+
+    setConfirmCancelRequestOpen(false);
+    setFollowBusy(true);
+    setFollowError(null);
+
+    setRelationship((prev) => ({ ...prev, requested: false }));
+    setProfile((prev) => (prev ? { ...prev, requested: false } : prev));
+
+    try {
+      await unfollowUser(profile.id);
+    } catch (err: any) {
+      setRelationship(prevRel);
+      setProfile(prevProfile);
+      setFollowError(err?.message || 'Could not cancel follow request.');
+    } finally {
+      setFollowBusy(false);
+    }
+  };
+
+  const handleShareProfile = async () => {
+    if (!profile) return;
+    const shareUrl = `${PUBLIC_SITE_URL}/#/u/${encodeURIComponent(profile.username)}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: `${profile.displayName || profile.username} on WildDex`,
+          text: `Check out ${profile.username}'s nature finds on WildDex`,
+          url: shareUrl,
+        });
+        return;
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
+    }
+
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      showToast('Profile link copied.');
+    } catch {
+      showToast(shareUrl);
     }
   };
 
@@ -425,6 +600,13 @@ export const PublicProfilePage: React.FC = () => {
     setFollowSheetOpen(true);
   };
 
+  const handlePostsTap = () => {
+    if (!profile) return;
+    if (!canViewProfile) return;
+    setActiveTab('posts');
+    tabsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   const handleCountsDelta = (delta: FollowCountsDelta) => {
     setProfile((prev) =>
       prev
@@ -443,164 +625,39 @@ export const PublicProfilePage: React.FC = () => {
     );
   };
 
-  const handleViewerFollowTargetChange = (targetId: string, nowFollowing: boolean) => {
+  const handleViewerFollowTargetChange = (
+    targetId: string,
+    state: { iFollow: boolean; requested: boolean }
+  ) => {
     if (!profile || targetId !== profile.id) return;
     setRelationship((prev) => {
-      if (prev.iFollow === nowFollowing) return prev;
-      setProfile((p) =>
-        p
-          ? {
-              ...p,
-              followersCount: Math.max(0, p.followersCount + (nowFollowing ? 1 : -1)),
-            }
-          : p
-      );
-      return { ...prev, iFollow: nowFollowing };
+      if (prev.iFollow !== state.iFollow) {
+        setProfile((p) =>
+          p
+            ? {
+                ...p,
+                followersCount: Math.max(0, p.followersCount + (state.iFollow ? 1 : -1)),
+                canView: state.iFollow ? true : p.isPublic,
+              }
+            : p
+        );
+      }
+      return {
+        ...prev,
+        iFollow: state.iFollow,
+        requested: state.requested,
+      };
     });
   };
 
-  const renderAvatar = (p: PublicProfileData) => {
-    const initial = (p.username || p.displayName || 'E').charAt(0).toUpperCase();
-    if (p.avatarUrl) {
-      return (
-        <img
-          src={p.avatarUrl}
-          alt={p.username}
-          className="w-20 h-20 rounded-full object-cover ring-4 ring-primary-fixed shadow-md shrink-0"
-        />
-      );
-    }
-    return (
-      <div className="w-20 h-20 rounded-full bg-primary-container text-on-primary-container flex items-center justify-center font-bold text-3xl ring-4 ring-primary-fixed shadow-md shrink-0">
-        {initial}
-      </div>
-    );
-  };
-
-  const renderPersonActions = (p: PublicProfileData) => {
-    if (isOwnProfile) {
-      return (
-        <Link
-          to="/profile"
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-secondary-container text-on-secondary-container font-label-md text-label-md font-semibold hover:opacity-95 transition-opacity"
-        >
-          <span className="material-symbols-outlined text-[17px]">edit</span>
-          <span>Edit profile</span>
-        </Link>
-      );
-    }
-
-    const followButtonLabel = relationship.iFollow
-      ? 'Following'
-      : relationship.followsMe
-      ? 'Follow back'
-      : 'Follow';
-
-    const canMessage = relationship.iFollow && relationship.followsMe && !relationship.isBlocked;
-    const showFollowBackToMessage =
-      relationship.followsMe && !relationship.iFollow && !relationship.isBlocked;
-
-    return (
-      <div className="flex flex-col items-end gap-1.5">
-        <div className="flex flex-wrap items-center gap-2">
-          {!relationship.isBlocked ? (
-            <button
-              type="button"
-              disabled={followBusy}
-              onClick={handleToggleFollow}
-              className={`px-5 py-2 rounded-full font-label-md text-label-md font-semibold transition-colors disabled:opacity-60 ${
-                relationship.iFollow
-                  ? 'bg-surface-container text-on-surface hover:bg-surface-container-lowest'
-                  : 'bg-primary text-on-primary hover:opacity-95'
-              }`}
-            >
-              {followBusy ? '...' : followButtonLabel}
-            </button>
-          ) : (
-            <span className="px-4 py-2 rounded-full bg-surface-container text-on-surface-variant font-label-md text-xs font-semibold">
-              Blocked
-            </span>
-          )}
-
-          {canMessage && (
-            <button
-              type="button"
-              disabled={messageBusy}
-              onClick={handleStartMessage}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-secondary-container text-on-secondary-container font-label-md text-label-md font-semibold hover:opacity-95 transition-opacity disabled:opacity-60"
-            >
-              <span className="material-symbols-outlined text-[17px]">mail</span>
-              <span>{messageBusy ? 'Opening...' : 'Message'}</span>
-            </button>
-          )}
-
-          {/* ⋯ Menu with Block & Report */}
-          <div className="relative">
-            <button
-              type="button"
-              aria-label="More profile actions"
-              aria-expanded={moreMenuOpen}
-              onClick={() => setMoreMenuOpen((prev) => !prev)}
-              className="w-10 h-10 rounded-full bg-surface-container flex items-center justify-center text-on-surface hover:bg-surface-container-lowest transition-colors"
-            >
-              <span className="material-symbols-outlined text-[20px]">more_horiz</span>
-            </button>
-
-            {moreMenuOpen && (
-              <>
-                <div
-                  className="fixed inset-0 z-20"
-                  onClick={() => setMoreMenuOpen(false)}
-                />
-                <div className="absolute right-0 mt-1.5 w-44 rounded-2xl bg-surface-container-lowest border border-outline-variant/30 shadow-xl py-1.5 z-30 overflow-hidden">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      if (!currentUser) {
-                        setAuthModalOpen(true);
-                        return;
-                      }
-                      setConfirmBlockOpen(true);
-                    }}
-                    disabled={relationship.isBlocked}
-                    className="w-full px-3.5 py-2.5 text-left text-sm font-medium text-on-surface hover:bg-surface-container flex items-center gap-2.5 disabled:opacity-50"
-                  >
-                    <span className="material-symbols-outlined text-[18px] text-error">
-                      block
-                    </span>
-                    <span>{relationship.isBlocked ? 'Blocked' : 'Block'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      if (!currentUser) {
-                        setAuthModalOpen(true);
-                        return;
-                      }
-                      setReportModalError(null);
-                      setReportModalOpen(true);
-                    }}
-                    className="w-full px-3.5 py-2.5 text-left text-sm font-medium text-error hover:bg-error-container/20 flex items-center gap-2.5"
-                  >
-                    <span className="material-symbols-outlined text-[18px]">flag</span>
-                    <span>Report</span>
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-
-        {showFollowBackToMessage && (
-          <p className="font-label-sm text-[11px] text-primary font-semibold">
-            Follow back to message
-          </p>
-        )}
-      </div>
-    );
-  };
+  const visibleTabs: { id: PublicProfileTab; icon: string; label: string }[] = [
+    { id: 'posts', icon: 'grid_on', label: 'Posts' },
+    ...(isOwnProfile
+      ? [{ id: 'collection' as const, icon: 'collections_bookmark', label: 'Collection' }]
+      : []),
+    { id: 'questions', icon: 'live_help', label: 'Questions' },
+    { id: 'answers', icon: 'question_answer', label: 'Answers' },
+  ];
 
   return (
     <div className="flex flex-col w-full px-3 sm:px-margin pb-12 pt-2 space-y-space-md">
@@ -625,39 +682,40 @@ export const PublicProfilePage: React.FC = () => {
           <span className="material-symbols-outlined text-[20px]">arrow_back</span>
         </button>
         <span className="font-headline-sm text-headline-sm text-primary font-bold truncate">
-          Explorer Profile
+          {profile?.username || 'Explorer Profile'}
         </span>
         <div className="w-10" />
       </div>
 
       {/* Loading Skeleton */}
       {loadingProfile && (
-        <div
-          className="space-y-4 animate-pulse"
-          aria-label="Loading profile"
-        >
+        <div className="space-y-4 animate-pulse" aria-label="Loading profile">
           <div className="p-4 sm:p-space-md rounded-3xl bg-surface-container-low border border-outline-variant/20 space-y-4">
-            <div className="flex items-center justify-between gap-4">
-              <div className="flex items-center gap-3.5">
-                <div className="w-20 h-20 rounded-full bg-surface-container-high shrink-0" />
-                <div className="space-y-2">
-                  <div className="h-5 w-36 rounded bg-surface-container-high" />
-                  <div className="h-3.5 w-52 rounded bg-surface-container-high" />
+            <div className="flex items-center gap-4 sm:gap-6">
+              <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-full bg-surface-container-high shrink-0" />
+              <div className="flex-1 space-y-3">
+                <div className="h-4 w-32 rounded bg-surface-container-high" />
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="h-10 rounded-xl bg-surface-container-high" />
+                  <div className="h-10 rounded-xl bg-surface-container-high" />
+                  <div className="h-10 rounded-xl bg-surface-container-high" />
                 </div>
               </div>
-              <div className="h-9 w-24 rounded-full bg-surface-container-high shrink-0" />
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2">
-              {[0, 1, 2, 3].map((idx) => (
-                <div
-                  key={idx}
-                  className="h-14 rounded-2xl bg-surface-container-high"
-                />
-              ))}
+            <div className="space-y-2">
+              <div className="h-4 w-28 rounded bg-surface-container-high" />
+              <div className="h-3.5 w-3/4 rounded bg-surface-container-high" />
+            </div>
+            <div className="flex gap-2">
+              <div className="h-10 flex-1 rounded-full bg-surface-container-high" />
+              <div className="h-10 flex-1 rounded-full bg-surface-container-high" />
             </div>
           </div>
-          <div className="h-10 rounded-full bg-surface-container-high" />
-          <div className="h-48 rounded-2xl bg-surface-container-high" />
+          <div className="grid grid-cols-3 gap-1.5">
+            {Array.from({ length: 6 }).map((_, idx) => (
+              <div key={idx} className="aspect-square rounded-lg bg-surface-container-high" />
+            ))}
+          </div>
         </div>
       )}
 
@@ -703,326 +761,121 @@ export const PublicProfilePage: React.FC = () => {
 
       {/* Profile Content */}
       {!loadingProfile && !profileError && !notFound && profile && (
-        <>
-          {/* Private Profile (when is_public is false and not me) */}
-          {!profile.isPublic && !isOwnProfile ? (
-            <div className="space-y-4">
-              <div className="p-4 sm:p-space-md rounded-3xl bg-surface-container-high border border-outline-variant/20 shadow-sm flex flex-wrap items-center justify-between gap-4">
-                <div className="flex items-center gap-3.5 min-w-0">
-                  {renderAvatar(profile)}
-                  <div className="min-w-0">
-                    <h1 className="font-headline-sm text-headline-sm text-on-surface font-bold truncate">
-                      {profile.username}
-                    </h1>
-                    <p className="font-label-sm text-label-sm text-on-surface-variant">
-                      Naturalist
-                    </p>
-                  </div>
-                </div>
+        <div className="space-y-4">
+          {/* Instagram-style Header (with numbers ALWAYS visible even on private profiles) */}
+          <ProfileHeaderCard
+            username={profile.username}
+            displayName={profile.displayName}
+            bio={profile.bio}
+            avatarUrl={profile.avatarUrl}
+            isPublic={profile.isPublic}
+            isOwnProfile={isOwnProfile}
+            postsCount={canViewProfile ? Math.max(profile.postsCount, posts.length) : profile.postsCount}
+            followersCount={profile.followersCount}
+            followingCount={profile.followingCount}
+            onPostsTap={handlePostsTap}
+            onFollowersTap={() => openFollowSheet('followers')}
+            onFollowingTap={() => openFollowSheet('following')}
+            onEditProfile={() => setEditProfileOpen(true)}
+            onShareProfile={handleShareProfile}
+            relationship={relationship}
+            followBusy={followBusy}
+            messageBusy={messageBusy}
+            followError={followError}
+            relationshipError={relationshipError}
+            onRetryRelationship={() =>
+              loadRelationshipState(profile.id, {
+                iFollow: profile.iFollow,
+                followsMe: profile.followsMe,
+                requested: profile.requested,
+                iBlocked: profile.iBlocked,
+              })
+            }
+            onFollow={handleFollow}
+            onUnfollow={handleUnfollow}
+            onCancelRequest={() => setConfirmCancelRequestOpen(true)}
+            onStartMessage={handleStartMessage}
+            onOpenBlockConfirm={() => {
+              if (!currentUser) {
+                setAuthModalOpen(true);
+                return;
+              }
+              setConfirmBlockOpen(true);
+            }}
+            onOpenReportModal={() => {
+              if (!currentUser) {
+                setAuthModalOpen(true);
+                return;
+              }
+              setReportModalError(null);
+              setReportModalOpen(true);
+            }}
+            joinedGroups={joinedGroups}
+            showGroups={canViewProfile}
+            highlights={isOwnProfile ? highlights : []}
+            onNewHighlight={isOwnProfile ? () => setCreateAlbumOpen(true) : undefined}
+          />
 
-                {renderPersonActions(profile)}
+          {/* Private Account Gate (when can_view is false and not me) */}
+          {!canViewProfile ? (
+            <div className="p-8 rounded-3xl bg-surface-container-low border border-outline-variant/20 text-center flex flex-col items-center gap-2">
+              <div className="w-12 h-12 rounded-full bg-surface-container flex items-center justify-center text-on-surface-variant mb-1">
+                <span className="material-symbols-outlined text-[26px]">lock</span>
               </div>
-
-              {(followError || relationshipError) && (
-                <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                  <p className="font-body-sm text-body-sm text-error">
-                    {followError || relationshipError}
-                  </p>
-                  {relationshipError && (
-                    <button
-                      type="button"
-                      onClick={() => loadRelationshipState(profile.id)}
-                      className="text-xs font-semibold text-primary underline"
-                    >
-                      Retry
-                    </button>
-                  )}
-                </div>
-              )}
-
-              <div className="p-8 rounded-3xl bg-surface-container-low border border-outline-variant/20 text-center flex flex-col items-center gap-2.5">
-                <span className="material-symbols-outlined text-[36px] text-on-surface-variant">
-                  lock
-                </span>
-                <p className="font-headline-sm text-headline-sm text-on-surface font-bold">
-                  This profile is private
-                </p>
-              </div>
+              <p className="font-headline-sm text-headline-sm text-on-surface font-bold">
+                This account is private
+              </p>
+              <p className="font-body-sm text-body-sm text-on-surface-variant max-w-xs">
+                Follow to see their posts and collection
+              </p>
             </div>
           ) : (
-            /* Public Profile or Own Profile */
-            <div className="space-y-4">
-              {/* Profile Header Card */}
-              <div className="p-4 sm:p-space-md rounded-3xl bg-surface-container-high border border-outline-variant/20 shadow-sm flex flex-col gap-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                    {renderAvatar(profile)}
-                    <div className="min-w-0 flex-1">
-                      <h1 className="font-headline-sm text-headline-sm text-on-surface font-bold truncate">
-                        {profile.username}
-                      </h1>
-                      {isOwnProfile && !profile.isPublic && (
-                        <span className="inline-flex items-center gap-1 mt-1 px-2.5 py-0.5 rounded-full bg-surface-container text-on-surface-variant font-label-sm text-[11px] font-semibold">
-                          <span className="material-symbols-outlined text-[13px]">lock</span>
-                          Private profile
-                        </span>
-                      )}
-                      {!isOwnProfile && relationship.followsMe && !relationship.isBlocked && (
-                        <span className="inline-flex items-center mt-1 px-2.5 py-0.5 rounded-full bg-surface-container text-on-surface-variant font-label-sm text-[11px] font-semibold">
-                          Follows you
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Follow/Following/Message/More or Edit profile button */}
-                  <div className="shrink-0">
-                    {renderPersonActions(profile)}
-                  </div>
-                </div>
-
-                {(followError || relationshipError) && (
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="font-body-sm text-body-sm text-error">
-                      {followError || relationshipError}
-                    </p>
-                    {relationshipError && (
-                      <button
-                        type="button"
-                        onClick={() => loadRelationshipState(profile.id)}
-                        className="text-xs font-semibold text-primary underline"
-                      >
-                        Retry
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                {/* Bio */}
-                {profile.bio && (
-                  <p className="font-body-sm text-body-sm text-on-surface-variant">
-                    {profile.bio}
-                  </p>
-                )}
-
-                {/* Counts Row */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-outline-variant/30 text-center">
-                  <div className="p-2.5 rounded-2xl bg-surface-container-lowest">
-                    <span className="font-headline-sm text-headline-sm text-primary font-bold">
-                      {profile.speciesFound}
-                    </span>
-                    <p className="font-label-sm text-[11px] text-on-surface-variant">
-                      Species Found
-                    </p>
-                  </div>
-                  <div className="p-2.5 rounded-2xl bg-surface-container-lowest">
-                    <span className="font-headline-sm text-headline-sm text-secondary font-bold">
-                      {profile.scansCount}
-                    </span>
-                    <p className="font-label-sm text-[11px] text-on-surface-variant">
-                      Scans
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => openFollowSheet('followers')}
-                    className="p-2.5 rounded-2xl bg-surface-container-lowest hover:bg-surface-container transition-colors cursor-pointer text-center focus:outline-none focus:ring-2 focus:ring-primary/40"
-                  >
-                    <span className="font-headline-sm text-headline-sm text-on-surface font-bold">
-                      {profile.followersCount}
-                    </span>
-                    <p className="font-label-sm text-[11px] text-on-surface-variant">
-                      Followers
-                    </p>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openFollowSheet('following')}
-                    className="p-2.5 rounded-2xl bg-surface-container-lowest hover:bg-surface-container transition-colors cursor-pointer text-center focus:outline-none focus:ring-2 focus:ring-primary/40"
-                  >
-                    <span className="font-headline-sm text-headline-sm text-on-surface font-bold">
-                      {profile.followingCount}
-                    </span>
-                    <p className="font-label-sm text-[11px] text-on-surface-variant">
-                      Following
-                    </p>
-                  </button>
-                </div>
-
-                {/* Helped identify count (hidden on other people's profiles when 0) */}
-                {(isOwnProfile || helperCount > 0) && (
-                  <div className="p-3 rounded-2xl bg-surface-container-lowest border border-outline-variant/20 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-9 h-9 rounded-xl bg-secondary-container/60 text-on-secondary-container flex items-center justify-center shrink-0">
-                        <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
-                          verified
-                        </span>
-                      </div>
-                      <div className="min-w-0">
-                        <p className="font-label-md text-xs text-on-surface font-bold">
-                          Helped identify
-                        </p>
-                        <p className="font-body-sm text-[11px] text-on-surface-variant">
-                          times a best answer
-                        </p>
-                      </div>
-                    </div>
-                    <span className="font-headline-sm text-xl text-primary font-bold tabular-nums shrink-0">
-                      {helperCount}
-                    </span>
-                  </div>
-                )}
-
-                {/* Joined Interest Groups Chips (only for public profiles or own profile) */}
-                {(profile.isPublic || isOwnProfile) && joinedGroups.length > 0 && (
-                  <div className="pt-1 space-y-1.5">
-                    <p className="font-label-sm text-[11px] text-on-surface-variant font-semibold">
-                      Groups
-                    </p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {joinedGroups.map((g) => (
-                        <Link
-                          key={g.id}
-                          to={`/groups/${encodeURIComponent(g.slug)}`}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-secondary-container/55 hover:bg-secondary-container text-on-secondary-container font-label-sm text-xs font-semibold transition-colors"
-                        >
-                          <GroupIcon icon={g.icon} className="w-3.5 h-3.5 shrink-0" />
-                          <span>{g.name}</span>
-                        </Link>
-                      ))}
-                    </div>
-                  </div>
-                )}
+            <>
+              {/* Icon Tabs */}
+              <div
+                ref={tabsRef}
+                className="grid border-b border-outline-variant/25 bg-surface-container-low/60 rounded-t-2xl"
+                style={{ gridTemplateColumns: `repeat(${visibleTabs.length}, minmax(0, 1fr))` }}
+                role="tablist"
+                aria-label="Profile sections"
+              >
+                {visibleTabs.map((tab) => {
+                  const isActive = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      onClick={() => setActiveTab(tab.id)}
+                      className={`flex flex-col items-center justify-center gap-0.5 py-2.5 px-1 border-b-2 transition-colors ${
+                        isActive
+                          ? 'border-primary text-primary font-bold'
+                          : 'border-transparent text-on-surface-variant hover:text-on-surface'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[20px]">{tab.icon}</span>
+                      <span className="text-[11px] leading-tight truncate max-w-full">
+                        {tab.label}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
 
-              {/* Tabs: Posts | Collection (when public) | Questions | Answers */}
-              <div className="flex flex-wrap sm:flex-nowrap bg-surface-container-low p-1 rounded-2xl sm:rounded-full gap-1">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('posts')}
-                  className={`flex-1 min-w-[72px] py-1.5 px-3 rounded-full font-label-md text-label-md transition-all ${
-                    activeTab === 'posts'
-                      ? 'bg-surface-container-lowest text-primary font-bold shadow-sm'
-                      : 'text-on-surface-variant hover:text-on-surface'
-                  }`}
-                >
-                  Posts
-                </button>
-                {profile.isPublic && (
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('collection')}
-                    className={`flex-1 min-w-[72px] py-1.5 px-3 rounded-full font-label-md text-label-md transition-all ${
-                      activeTab === 'collection'
-                        ? 'bg-surface-container-lowest text-primary font-bold shadow-sm'
-                        : 'text-on-surface-variant hover:text-on-surface'
-                    }`}
-                  >
-                    Collection
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('questions')}
-                  className={`flex-1 min-w-[72px] py-1.5 px-3 rounded-full font-label-md text-label-md transition-all ${
-                    activeTab === 'questions'
-                      ? 'bg-surface-container-lowest text-primary font-bold shadow-sm'
-                      : 'text-on-surface-variant hover:text-on-surface'
-                  }`}
-                >
-                  Questions
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('answers')}
-                  className={`flex-1 min-w-[72px] py-1.5 px-3 rounded-full font-label-md text-label-md transition-all ${
-                    activeTab === 'answers'
-                      ? 'bg-surface-container-lowest text-primary font-bold shadow-sm'
-                      : 'text-on-surface-variant hover:text-on-surface'
-                  }`}
-                >
-                  Answers
-                </button>
-              </div>
-
-              {/* Posts Tab */}
+              {/* Posts Tab (3-column square grid) */}
               {activeTab === 'posts' && (
-                <div className="space-y-3">
-                  {postsLoading ? (
-                    <div className="space-y-3 animate-pulse" aria-label="Loading posts">
-                      {[0, 1].map((idx) => (
-                        <div
-                          key={idx}
-                          className="p-4 rounded-2xl bg-surface-container-low border border-outline-variant/15 space-y-3"
-                        >
-                          <div className="w-full aspect-[4/3] rounded-xl bg-surface-container-high" />
-                          <div className="h-4 w-44 rounded bg-surface-container-high" />
-                          <div className="h-3.5 w-full rounded bg-surface-container-high" />
-                        </div>
-                      ))}
-                    </div>
-                  ) : postsError ? (
-                    <div className="p-5 rounded-2xl bg-error-container/25 border border-error/30 text-center flex flex-col items-center gap-2.5">
-                      <p className="font-body-sm text-body-sm text-error font-medium">
-                        {postsError}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => loadPosts(profile.id)}
-                        className="px-4 py-1.5 rounded-full bg-primary text-on-primary font-label-sm font-semibold"
-                      >
-                        Retry
-                      </button>
-                    </div>
-                  ) : posts.length === 0 ? (
-                    <div className="p-8 rounded-2xl bg-surface-container-low border border-outline-variant/20 text-center">
-                      <p className="font-body-md text-body-md text-on-surface-variant">
-                        No public posts yet.
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="flex flex-col gap-3">
-                      {posts.map((post) => (
-                        <article
-                          key={post.id}
-                          className="p-3 sm:p-space-md rounded-2xl bg-surface-container-low border border-outline-variant/15 shadow-sm flex flex-col gap-2.5"
-                        >
-                          {post.photoUrl && (
-                            <div className="w-full aspect-[4/3] rounded-xl overflow-hidden bg-surface-container">
-                              <img
-                                src={post.photoUrl}
-                                alt={post.speciesName}
-                                className="w-full h-full object-cover"
-                              />
-                            </div>
-                          )}
-                          <div className="flex flex-wrap items-baseline justify-between gap-2">
-                            <h2 className="font-headline-sm text-headline-sm text-on-surface font-bold">
-                              {post.speciesName}
-                            </h2>
-                            <span className="font-label-sm text-label-sm text-on-surface-variant">
-                              {formatRelativeDate(post.createdAt)}
-                            </span>
-                          </div>
-                          {post.scientificName && (
-                            <p className="font-body-sm text-body-sm text-on-surface-variant italic">
-                              {post.scientificName}
-                            </p>
-                          )}
-                          {post.caption && (
-                            <p className="font-body-md text-body-md text-on-surface whitespace-pre-wrap break-words">
-                              {post.caption}
-                            </p>
-                          )}
-                        </article>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                <PostsPhotoGrid
+                  posts={posts}
+                  loading={postsLoading}
+                  error={postsError}
+                  onRetry={() => loadPosts(profile.id, isOwnProfile)}
+                  emptyText="No public posts yet."
+                />
               )}
 
-              {/* Collection Tab (only when is_public is true; photo + species name only; never locations) */}
-              {activeTab === 'collection' && profile.isPublic && (
+              {/* Collection Tab (own profile only) */}
+              {activeTab === 'collection' && isOwnProfile && (
                 <div className="space-y-3">
                   {collectionLoading ? (
                     <div
@@ -1099,6 +952,7 @@ export const PublicProfilePage: React.FC = () => {
                   loading={questionsLoading}
                   error={questionsError}
                   onRetry={() => loadUserQuestions(profile.id)}
+                  isOwnProfile={isOwnProfile}
                 />
               )}
 
@@ -1111,7 +965,31 @@ export const PublicProfilePage: React.FC = () => {
                   onRetry={() => loadUserAnswers(profile.id)}
                 />
               )}
-            </div>
+
+              {/* Helped identify summary */}
+              {(isOwnProfile || helperCount > 0) && (
+                <div className="p-3 rounded-2xl bg-surface-container-low border border-outline-variant/20 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-secondary-container/60 text-on-secondary-container flex items-center justify-center shrink-0">
+                      <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                        verified
+                      </span>
+                    </div>
+                    <div className="min-w-0">
+                      <p className="font-label-md text-xs text-on-surface font-bold">
+                        Helped identify
+                      </p>
+                      <p className="font-body-sm text-[11px] text-on-surface-variant">
+                        times a best answer
+                      </p>
+                    </div>
+                  </div>
+                  <span className="font-headline-sm text-xl text-primary font-bold tabular-nums shrink-0">
+                    {helperCount}
+                  </span>
+                </div>
+              )}
+            </>
           )}
 
           {/* Followers / Following Sheet */}
@@ -1123,6 +1001,7 @@ export const PublicProfilePage: React.FC = () => {
             currentUserId={currentUser?.id}
             isOwner={isOwnProfile}
             isPublic={profile.isPublic}
+            canView={canViewProfile}
             followersCount={profile.followersCount}
             followingCount={profile.followingCount}
             onClose={() => setFollowSheetOpen(false)}
@@ -1133,6 +1012,106 @@ export const PublicProfilePage: React.FC = () => {
             onCountsDelta={handleCountsDelta}
             onViewerFollowTargetChange={handleViewerFollowTargetChange}
           />
+
+          {/* Own Profile Edit Modal */}
+          {isOwnProfile && currentUser && (
+            <>
+              <EditProfileModal
+                open={editProfileOpen}
+                userId={currentUser.id}
+                initialUsername={profile.username}
+                initialDisplayName={profile.displayName}
+                initialBio={profile.bio}
+                initialAvatarUrl={profile.avatarUrl}
+                onClose={() => setEditProfileOpen(false)}
+                onSaved={(result) => {
+                  const prevUsername = profile.username;
+                  setProfile((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          username: result.username,
+                          displayName: result.displayName,
+                          bio: result.bio,
+                          avatarUrl: result.avatarUrl,
+                        }
+                      : prev
+                  );
+                  applyLocalProfileUpdate({
+                    username: result.username,
+                    displayName: result.displayName,
+                    bio: result.bio,
+                    photoURL: result.avatarUrl,
+                  });
+                  setEditProfileOpen(false);
+                  showToast('Profile updated.');
+                  if (result.username !== prevUsername) {
+                    navigate(`/u/${encodeURIComponent(result.username)}`, {
+                      replace: true,
+                    });
+                  }
+                }}
+              />
+
+              <CreateAlbumModal
+                open={createAlbumOpen}
+                userId={currentUser.id}
+                onClose={() => setCreateAlbumOpen(false)}
+                onCreated={(album) => {
+                  setCreateAlbumOpen(false);
+                  loadHighlights(currentUser.id);
+                  showToast(`Created album "${album.name}"`);
+                }}
+                onError={(msg) => showToast(msg)}
+              />
+            </>
+          )}
+
+          {/* Confirm Cancel Follow Request Dialog */}
+          {confirmCancelRequestOpen && (
+            <div
+              className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+              role="alertdialog"
+              aria-modal="true"
+              aria-label={`Cancel follow request to ${profile.username}`}
+              onClick={() => {
+                if (!followBusy) setConfirmCancelRequestOpen(false);
+              }}
+            >
+              <div
+                className="w-full max-w-xs rounded-3xl bg-surface-container-lowest border border-outline-variant/30 p-5 shadow-2xl space-y-3 text-center"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="w-11 h-11 rounded-full bg-surface-container text-on-surface flex items-center justify-center mx-auto">
+                  <span className="material-symbols-outlined text-[22px]">schedule</span>
+                </div>
+                <h3 className="font-headline-sm text-base font-bold text-on-surface">
+                  Cancel follow request?
+                </h3>
+                <p className="font-body-sm text-xs text-on-surface-variant">
+                  Your request to follow {profile.username} will be canceled.
+                </p>
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={followBusy}
+                    onClick={() => setConfirmCancelRequestOpen(false)}
+                    className="flex-1 py-2 rounded-full bg-surface-container text-on-surface font-label-sm text-xs font-semibold"
+                  >
+                    Keep
+                  </button>
+                  <button
+                    type="button"
+                    disabled={followBusy}
+                    onClick={handleConfirmCancelRequest}
+                    className="flex-1 py-2 rounded-full bg-error text-on-error font-label-sm text-xs font-semibold disabled:opacity-60"
+                  >
+                    Cancel request
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Confirm Block Dialog */}
           {confirmBlockOpen && (
@@ -1263,7 +1242,7 @@ export const PublicProfilePage: React.FC = () => {
               </form>
             </div>
           )}
-        </>
+        </div>
       )}
     </div>
   );

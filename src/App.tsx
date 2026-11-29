@@ -42,6 +42,8 @@ const JoinAlbumPage = lazyWithRetry(() => import('./pages/JoinAlbumPage').then((
 const LeaderboardPage = lazyWithRetry(() => import('./pages/LeaderboardPage').then((m) => ({ default: m.LeaderboardPage })));
 const SettingsPage = lazyWithRetry(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 const PublicProfilePage = lazyWithRetry(() => import('./pages/PublicProfilePage').then((m) => ({ default: m.PublicProfilePage })));
+const PeoplePage = lazyWithRetry(() => import('./pages/PeoplePage').then((m) => ({ default: m.PeoplePage })));
+const NotificationsPage = lazyWithRetry(() => import('./pages/NotificationsPage').then((m) => ({ default: m.NotificationsPage })));
 const MessagesPage = lazyWithRetry(() => import('./pages/MessagesPage').then((m) => ({ default: m.MessagesPage })));
 const ChatPage = lazyWithRetry(() => import('./pages/ChatPage').then((m) => ({ default: m.ChatPage })));
 const CarePage = lazyWithRetry(() => import('./pages/CarePage').then((m) => ({ default: m.CarePage })));
@@ -58,8 +60,11 @@ const GroupDetailPage = lazyWithRetry(() => import('./pages/GroupDetailPage').th
 const AdminPage = lazyWithRetry(() => import('./pages/AdminPage').then((m) => ({ default: m.AdminPage })));
 
 import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { TourProvider } from './contexts/TourContext';
 import { AuthModal } from './components/auth/AuthModal';
 import { SplashScreen } from './components/auth/SplashScreen';
+import { ChooseUsernameScreen } from './components/auth/ChooseUsernameScreen';
+import { GuidedTour } from './components/tour/GuidedTour';
 
 function PendingInviteRedirect({ enabled }: { enabled: boolean }) {
   const location = useLocation();
@@ -170,7 +175,12 @@ function AppContent() {
     );
   }
 
-  // 4. After sign-up or sign-in, if profiles.onboarding_done is false, show full-screen onboarding flow
+  // 4. Every signed-in account must have a non-empty username before continuing
+  if (currentUser && userProfile && !userProfile.username?.trim()) {
+    return <ChooseUsernameScreen />;
+  }
+
+  // 5. After sign-up or sign-in, if profiles.onboarding_done is false, show full-screen onboarding flow
   if (currentUser && userProfile && !userProfile.onboardingCompleted) {
     return (
       <HashRouter>
@@ -179,12 +189,15 @@ function AppContent() {
     );
   }
 
-  // 5. User is signed in with onboarding done (or continuing as guest) -> full app experience
+  // 6. User is signed in with onboarding done (or continuing as guest) -> full app experience
   return (
     <HashRouter>
       <PendingInviteRedirect enabled={Boolean(currentUser && userProfile?.onboardingCompleted)} />
-      <AuthModal />
-      <AppRoutesWithBoundary />
+      <TourProvider>
+        <AuthModal />
+        <AppRoutesWithBoundary />
+        <GuidedTour />
+      </TourProvider>
     </HashRouter>
   );
 }
@@ -221,6 +234,8 @@ function AppRoutesWithBoundary() {
             <Route path="/care" element={<CarePage />} />
             <Route path="/care/:id" element={<CareDetailPage />} />
             <Route path="/profile" element={<ProfilePage />} />
+            <Route path="/people" element={<PeoplePage />} />
+            <Route path="/notifications" element={<NotificationsPage />} />
             <Route path="/u/:username" element={<PublicProfilePage />} />
             <Route path="/messages" element={<MessagesPage />} />
             <Route path="/messages/:conversationId" element={<ChatPage />} />

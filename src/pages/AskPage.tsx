@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { AuthPromptCard } from '../components/auth/AuthPromptCard';
 import { AskAuthorLink } from '../components/ask/AskAuthorLink';
@@ -31,6 +31,7 @@ const CATEGORY_CHIPS: { id: CategoryFilter; label: string }[] = [
 export const AskPage: React.FC = () => {
   const { currentUser } = useAuth();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [activeTab, setActiveTab] = useState<AskFeedTab>('open');
   const [selectedCategory, setSelectedCategory] = useState<CategoryFilter>('all');
@@ -92,6 +93,14 @@ export const AskPage: React.FC = () => {
   useEffect(() => {
     loadFeed();
   }, [loadFeed]);
+
+  // Open create form automatically when navigated with ?new=1 (or ?ask=1)
+  useEffect(() => {
+    if (searchParams.get('new') === '1' || searchParams.get('ask') === '1') {
+      setQuestionToEdit(null);
+      setFormOpen(true);
+    }
+  }, [searchParams]);
 
   // Escape closes delete dialog
   useEffect(() => {
@@ -166,6 +175,9 @@ export const AskPage: React.FC = () => {
       });
       setToast('Question updated.');
     }
+    if (searchParams.get('new') || searchParams.get('ask')) {
+      setSearchParams({}, { replace: true });
+    }
   };
 
   const handleConfirmDelete = async () => {
@@ -213,9 +225,9 @@ export const AskPage: React.FC = () => {
         <button
           type="button"
           onClick={handleOpenCreate}
-          className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] rounded-full bg-primary text-on-primary font-label-md text-label-md font-semibold shadow-sm hover:opacity-95 active:scale-[0.98] transition-all shrink-0 whitespace-nowrap"
+          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 min-h-[48px] rounded-full bg-primary text-on-primary font-label-md text-sm sm:text-base font-bold shadow-md hover:opacity-95 active:scale-[0.98] transition-all shrink-0 whitespace-nowrap"
         >
-          <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+          <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
             add_a_photo
           </span>
           <span>Ask a question</span>
@@ -526,7 +538,12 @@ export const AskPage: React.FC = () => {
       <AskQuestionFormModal
         isOpen={formOpen}
         questionToEdit={questionToEdit}
-        onClose={() => setFormOpen(false)}
+        onClose={() => {
+          setFormOpen(false);
+          if (searchParams.get('new') || searchParams.get('ask')) {
+            setSearchParams({}, { replace: true });
+          }
+        }}
         onSaved={handleFormSaved}
       />
 

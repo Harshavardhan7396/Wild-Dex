@@ -19,6 +19,7 @@ import {
   fetchRelationship,
   blockUser,
 } from '../services/publicProfileService';
+import { Avatar } from '../components/common/Avatar';
 
 const MESSAGE_REPORT_REASONS = [
   'Harassment or bullying',
@@ -549,17 +550,13 @@ export const ChatPage: React.FC = () => {
               to={profileLink}
               className="flex items-center gap-2.5 min-w-0 flex-1 group"
             >
-              {conversation?.otherAvatarUrl ? (
-                <img
-                  src={conversation.otherAvatarUrl}
-                  alt={otherUsername}
-                  className="w-10 h-10 rounded-full object-cover ring-2 ring-primary-fixed shrink-0"
-                />
-              ) : (
-                <div className="w-10 h-10 rounded-full bg-primary-container text-on-primary-container flex items-center justify-center font-bold text-base shrink-0">
-                  {otherInitial}
-                </div>
-              )}
+              <Avatar
+                src={conversation?.otherAvatarUrl}
+                name={conversation?.otherDisplayName || otherUsername}
+                alt={otherUsername}
+                size="md"
+                ring
+              />
               <div className="min-w-0">
                 <h1 className="font-headline-sm text-base font-bold text-on-surface truncate group-hover:text-primary transition-colors">
                   {otherUsername}
@@ -571,9 +568,12 @@ export const ChatPage: React.FC = () => {
             </Link>
           ) : (
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
-              <div className="w-10 h-10 rounded-full bg-primary-container text-on-primary-container flex items-center justify-center font-bold text-base shrink-0">
-                {otherInitial}
-              </div>
+              <Avatar
+                src={conversation?.otherAvatarUrl}
+                name={otherUsername}
+                alt={otherUsername}
+                size="md"
+              />
               <h1 className="font-headline-sm text-base font-bold text-on-surface truncate">
                 {otherUsername}
               </h1>

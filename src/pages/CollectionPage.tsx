@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
 import { AuthPromptCard } from '../components/auth/AuthPromptCard';
@@ -13,16 +13,18 @@ import {
   subscribeToFirebaseUserAlbums,
   deleteSpecimenFromFirebase,
   moveSpecimenToAlbum,
-  createFirebaseAlbum,
   deleteFirebaseAlbum,
   ensureDefaultAlbum,
 } from '../services/supabaseCollectionService';
 import { CURATED_SPECIES } from '../services/speciesService';
 import { CareSubjectFormModal, CareSubjectPrefill } from '../components/care/CareSubjectFormModal';
 import { CareSubject, inferCareKindFromCategory } from '../services/careService';
+import { CreateAlbumModal } from '../components/collection/CreateAlbumModal';
 
 export const CollectionPage: React.FC = () => {
   const { currentUser, setAuthModalOpen } = useAuth();
+  const [searchParams] = useSearchParams();
+  const initialAlbumParam = searchParams.get('album') || 'all';
   const [activeTab, setActiveTab] = useState<'grid' | 'albums' | 'badges'>('grid');
   const [toast, setToast] = useState<string | null>(null);
 
@@ -33,9 +35,17 @@ export const CollectionPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
 
   // Filters & selection
-  const [selectedAlbumFilter, setSelectedAlbumFilter] = useState<string>('all');
+  const [selectedAlbumFilter, setSelectedAlbumFilter] = useState<string>(initialAlbumParam);
   const [selectedRarityFilter, setSelectedRarityFilter] = useState<string>('all');
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>('all');
+
+  useEffect(() => {
+    const paramAlbum = searchParams.get('album');
+    if (paramAlbum) {
+      setSelectedAlbumFilter(paramAlbum);
+      setActiveTab('grid');
+    }
+  }, [searchParams]);
 
   // Modal states
   const [itemToMove, setItemToMove] = useState<FirebaseCollectionItem | null>(null);
@@ -43,8 +53,6 @@ export const CollectionPage: React.FC = () => {
   const [itemToDelete, setItemToDelete] = useState<FirebaseCollectionItem | null>(null);
   const [detailItem, setDetailItem] = useState<FirebaseCollectionItem | null>(null);
   const [showCreateAlbumModal, setShowCreateAlbumModal] = useState(false);
-  const [newAlbumName, setNewAlbumName] = useState('');
-  const [newAlbumDesc, setNewAlbumDesc] = useState('');
   const [albumToDelete, setAlbumToDelete] = useState<FirebaseAlbum | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
   const [careModalOpen, setCareModalOpen] = useState(false);
@@ -209,27 +217,6 @@ export const CollectionPage: React.FC = () => {
     }
   };
 
-  // Create album action
-  const handleCreateAlbum = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!currentUser || !newAlbumName.trim()) return;
-    setActionLoading(true);
-    try {
-      await createFirebaseAlbum({
-        userId: currentUser.uid,
-        name: newAlbumName.trim(),
-        description: newAlbumDesc.trim(),
-      });
-      showToast(`Created album "${newAlbumName.trim()}"`);
-      setNewAlbumName('');
-      setNewAlbumDesc('');
-      setShowCreateAlbumModal(false);
-    } catch (err) {
-      showToast('Failed to create album.');
-    } finally {
-      setActionLoading(false);
-    }
-  };
 
   // Delete album action
   const handleExecuteDeleteAlbum = async () => {
@@ -984,66 +971,17 @@ export const CollectionPage: React.FC = () => {
       )}
 
       {/* MODAL: CREATE ALBUM */}
-      {showCreateAlbumModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
-          <form
-            onSubmit={handleCreateAlbum}
-            className="w-full max-w-sm bg-surface rounded-3xl p-6 shadow-2xl flex flex-col gap-4 border border-outline-variant/30"
-          >
-            <div className="flex items-center justify-between pb-2 border-b border-outline-variant/20">
-              <h3 className="font-headline-sm text-headline-sm text-on-surface font-bold">
-                Create Field Album
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowCreateAlbumModal(false)}
-                className="w-8 h-8 rounded-full flex items-center justify-center text-on-surface-variant"
-              >
-                <span className="material-symbols-outlined text-[20px]">close</span>
-              </button>
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <label className="font-label-md text-xs font-bold text-on-surface">Album Name *</label>
-              <input
-                type="text"
-                required
-                value={newAlbumName}
-                onChange={(e) => setNewAlbumName(e.target.value)}
-                placeholder="e.g. Olympic Peninsula Rainforest"
-                className="w-full p-2.5 rounded-xl bg-surface-container border border-outline-variant/40 text-on-surface font-body-sm text-sm"
-              />
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <label className="font-label-md text-xs font-bold text-on-surface">Description (Optional)</label>
-              <textarea
-                value={newAlbumDesc}
-                onChange={(e) => setNewAlbumDesc(e.target.value)}
-                placeholder="Species recorded along the Hoh River trail..."
-                rows={2}
-                className="w-full p-2.5 rounded-xl bg-surface-container border border-outline-variant/40 text-on-surface font-body-sm text-xs resize-none"
-              />
-            </div>
-
-            <div className="flex gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowCreateAlbumModal(false)}
-                className="flex-1 py-2.5 rounded-full bg-surface-container text-on-surface font-label-md font-semibold"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={actionLoading || !newAlbumName.trim()}
-                className="flex-1 py-2.5 rounded-full bg-primary text-on-primary font-label-md font-bold shadow-md disabled:opacity-50"
-              >
-                {actionLoading ? 'Creating...' : 'Create Album'}
-              </button>
-            </div>
-          </form>
-        </div>
+      {currentUser && (
+        <CreateAlbumModal
+          open={showCreateAlbumModal}
+          userId={currentUser.uid}
+          onClose={() => setShowCreateAlbumModal(false)}
+          onCreated={(album) => {
+            showToast(`Created album "${album.name}"`);
+            setShowCreateAlbumModal(false);
+          }}
+          onError={(msg) => showToast(msg)}
+        />
       )}
 
       {/* MODAL: DELETE ALBUM CONFIRMATION */}
