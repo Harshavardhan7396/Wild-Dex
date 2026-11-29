@@ -13,6 +13,7 @@ import {
   getLocalTourVersion,
   saveUserTourVersion,
 } from '../services/userPrivateService';
+import { WHATS_NEW_VERSION } from '../data/whatsNew';
 
 export type TourMenuMode = 'none' | 'more' | 'drawer';
 
@@ -245,8 +246,15 @@ export const TourProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const persistCompletionIfAuto = useCallback(() => {
     if (isReplayMode || !currentUser?.id) return;
-    applyLocalProfileUpdate({ tourVersion: CURRENT_TOUR_VERSION });
-    void saveUserTourVersion(currentUser.id, CURRENT_TOUR_VERSION);
+    applyLocalProfileUpdate({
+      tourVersion: CURRENT_TOUR_VERSION,
+      whatsNewSeen: WHATS_NEW_VERSION,
+    });
+    void saveUserTourVersion(
+      currentUser.id,
+      CURRENT_TOUR_VERSION,
+      WHATS_NEW_VERSION
+    );
   }, [isReplayMode, currentUser?.id, applyLocalProfileUpdate]);
 
   const closeQuietly = useCallback(() => {

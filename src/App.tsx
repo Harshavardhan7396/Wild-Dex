@@ -61,10 +61,12 @@ const AdminPage = lazyWithRetry(() => import('./pages/AdminPage').then((m) => ({
 
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { TourProvider } from './contexts/TourContext';
+import { WhatsNewProvider } from './contexts/WhatsNewContext';
 import { AuthModal } from './components/auth/AuthModal';
 import { SplashScreen } from './components/auth/SplashScreen';
 import { ChooseUsernameScreen } from './components/auth/ChooseUsernameScreen';
 import { GuidedTour } from './components/tour/GuidedTour';
+import { WhatsNewSheet } from './components/whatsNew/WhatsNewSheet';
 
 function PendingInviteRedirect({ enabled }: { enabled: boolean }) {
   const location = useLocation();
@@ -194,9 +196,12 @@ function AppContent() {
     <HashRouter>
       <PendingInviteRedirect enabled={Boolean(currentUser && userProfile?.onboardingCompleted)} />
       <TourProvider>
-        <AuthModal />
-        <AppRoutesWithBoundary />
-        <GuidedTour />
+        <WhatsNewProvider>
+          <AuthModal />
+          <AppRoutesWithBoundary />
+          <GuidedTour />
+          <WhatsNewSheet />
+        </WhatsNewProvider>
       </TourProvider>
     </HashRouter>
   );

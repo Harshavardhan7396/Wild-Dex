@@ -1,9 +1,12 @@
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { WHATS_NEW_VERSION } from '../data/whatsNew';
 
 export const CURRENT_TOUR_VERSION = 1;
 
 const LOCAL_TOUR_VERSION_PREFIX = 'wilddex_tour_version_';
 const PENDING_TOUR_VERSION_PREFIX = 'wilddex_tour_pending_';
+const LOCAL_WHATS_NEW_PREFIX = 'wilddex_whats_new_seen_';
+const PENDING_WHATS_NEW_PREFIX = 'wilddex_whats_new_pending_';
 
 export interface FavoriteSpeciesItem {
   id: number;
@@ -22,6 +25,7 @@ export interface UserPrivateData {
   homeLng: number | null;
   homeLabel: string;
   tourVersion: number;
+  whatsNewSeen: number;
 }
 
 export interface SaveUserPrivatePayload {
@@ -33,10 +37,11 @@ export interface SaveUserPrivatePayload {
   homeLng: number | null;
   homeLabel?: string;
   tourVersion?: number;
+  whatsNewSeen?: number;
 }
 
 const USER_PRIVATE_COLUMNS =
-  'user_id, interests, favorite_species, onboarding_done, location_consent, home_lat, home_lng, home_label, tour_version';
+  'user_id, interests, favorite_species, onboarding_done, location_consent, home_lat, home_lng, home_label, tour_version, whats_new_seen';
 
 export function getLocalTourVersion(userId: string): number {
   if (!userId) return 0;
@@ -78,6 +83,49 @@ export function clearPendingTourVersion(userId: string): void {
   if (!userId) return;
   try {
     localStorage.removeItem(`${PENDING_TOUR_VERSION_PREFIX}${userId}`);
+  } catch {}
+}
+
+export function getLocalWhatsNewSeen(userId: string): number {
+  if (!userId) return 0;
+  try {
+    const raw = localStorage.getItem(`${LOCAL_WHATS_NEW_PREFIX}${userId}`);
+    const parsed = raw ? Number(raw) : 0;
+    return Number.isFinite(parsed) ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function setLocalWhatsNewSeen(userId: string, version: number): void {
+  if (!userId) return;
+  try {
+    localStorage.setItem(`${LOCAL_WHATS_NEW_PREFIX}${userId}`, String(version));
+  } catch {}
+}
+
+export function getPendingWhatsNewSeen(userId: string): number {
+  if (!userId) return 0;
+  try {
+    const raw = localStorage.getItem(`${PENDING_WHATS_NEW_PREFIX}${userId}`);
+    const parsed = raw ? Number(raw) : 0;
+    return Number.isFinite(parsed) ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function setPendingWhatsNewSeen(userId: string, version: number): void {
+  if (!userId) return;
+  try {
+    localStorage.setItem(`${PENDING_WHATS_NEW_PREFIX}${userId}`, String(version));
+  } catch {}
+}
+
+export function clearPendingWhatsNewSeen(userId: string): void {
+  if (!userId) return;
+  try {
+    localStorage.removeItem(`${PENDING_WHATS_NEW_PREFIX}${userId}`);
   } catch {}
 }
 
@@ -159,6 +207,7 @@ export async function fetchMyUserPrivate(): Promise<UserPrivateData | null> {
         homeLng: null,
         homeLabel: '',
         tourVersion: 0,
+        whatsNewSeen: 0,
       };
     }
 
@@ -169,6 +218,10 @@ export async function fetchMyUserPrivate(): Promise<UserPrivateData | null> {
       typeof data.tour_version === 'number' && Number.isFinite(data.tour_version)
         ? data.tour_version
         : Number(data.tour_version) || 0;
+    const parsedWhatsNewSeen =
+      typeof data.whats_new_seen === 'number' && Number.isFinite(data.whats_new_seen)
+        ? data.whats_new_seen
+        : Number(data.whats_new_seen) || 0;
 
     return {
       userId: data.user_id,
@@ -183,6 +236,7 @@ export async function fetchMyUserPrivate(): Promise<UserPrivateData | null> {
       homeLabel:
         locationConsent && typeof data.home_label === 'string' ? data.home_label.trim() : '',
       tourVersion: parsedTourVersion,
+      whatsNewSeen: parsedWhatsNewSeen,
     };
   } catch (err) {
     console.error('Exception reading user_private:', err);
@@ -225,6 +279,9 @@ export async function upsertMyUserPrivate(
   if (typeof payload.tourVersion === 'number' && Number.isFinite(payload.tourVersion)) {
     row.tour_version = payload.tourVersion;
   }
+  if (typeof payload.whatsNewSeen === 'number' && Number.isFinite(payload.whatsNewSeen)) {
+    row.whats_new_seen = payload.whatsNewSeen;
+  }
 
   const { error } = await supabase
     .from('user_private')
@@ -239,6 +296,10 @@ export async function upsertMyUserPrivate(
     typeof payload.tourVersion === 'number' && Number.isFinite(payload.tourVersion)
       ? payload.tourVersion
       : getLocalTourVersion(signedInUserId);
+  const resolvedWhatsNewSeen =
+    typeof payload.whatsNewSeen === 'number' && Number.isFinite(payload.whatsNewSeen)
+      ? payload.whatsNewSeen
+      : getLocalWhatsNewSeen(signedInUserId);
 
   return {
     userId: signedInUserId,
@@ -250,39 +311,89 @@ export async function upsertMyUserPrivate(
     homeLng: roundedLng,
     homeLabel: cleanLabel,
     tourVersion: resolvedTourVersion,
+    whatsNewSeen: resolvedWhatsNewSeen,
   };
 }
 
 /**
- * Save user_private.tour_version on finish or skip, keeping a localStorage copy
- * and queuing a silent retry if the network write fails.
+ * Save user_private.tour_version (and whats_new_seen so new users finishing/skipping
+ * the tour do not see "What's new") with localStorage backup and silent retry queue.
  */
 export async function saveUserTourVersion(
   userId: string,
-  version: number = CURRENT_TOUR_VERSION
+  version: number = CURRENT_TOUR_VERSION,
+  whatsNewSeen: number = WHATS_NEW_VERSION
 ): Promise<boolean> {
   if (!userId) return false;
   setLocalTourVersion(userId, version);
+  setLocalWhatsNewSeen(userId, whatsNewSeen);
 
   if (!isSupabaseConfigured) {
     setPendingTourVersion(userId, version);
+    setPendingWhatsNewSeen(userId, whatsNewSeen);
     return false;
   }
 
   try {
     const { error } = await supabase
       .from('user_private')
-      .upsert([{ user_id: userId, tour_version: version }], { onConflict: 'user_id' });
+      .upsert(
+        [
+          {
+            user_id: userId,
+            tour_version: version,
+            whats_new_seen: whatsNewSeen,
+          },
+        ],
+        { onConflict: 'user_id' }
+      );
 
     if (error) {
       setPendingTourVersion(userId, version);
+      setPendingWhatsNewSeen(userId, whatsNewSeen);
       return false;
     }
 
     clearPendingTourVersion(userId);
+    clearPendingWhatsNewSeen(userId);
     return true;
   } catch {
     setPendingTourVersion(userId, version);
+    setPendingWhatsNewSeen(userId, whatsNewSeen);
+    return false;
+  }
+}
+
+/**
+ * Save user_private.whats_new_seen on "Got it" or "Try it" with localStorage copy
+ * and silent retry queue if the write fails.
+ */
+export async function saveUserWhatsNewSeen(
+  userId: string,
+  version: number = WHATS_NEW_VERSION
+): Promise<boolean> {
+  if (!userId) return false;
+  setLocalWhatsNewSeen(userId, version);
+
+  if (!isSupabaseConfigured) {
+    setPendingWhatsNewSeen(userId, version);
+    return false;
+  }
+
+  try {
+    const { error } = await supabase
+      .from('user_private')
+      .upsert([{ user_id: userId, whats_new_seen: version }], { onConflict: 'user_id' });
+
+    if (error) {
+      setPendingWhatsNewSeen(userId, version);
+      return false;
+    }
+
+    clearPendingWhatsNewSeen(userId);
+    return true;
+  } catch {
+    setPendingWhatsNewSeen(userId, version);
     return false;
   }
 }
@@ -320,5 +431,40 @@ export async function syncPendingTourVersionIfNeeded(
   }
 
   return Math.max(remoteTourVersion, getLocalTourVersion(userId));
+}
+
+/**
+ * Quietly retries saving whats_new_seen if a previous save failed offline.
+ */
+export async function syncPendingWhatsNewSeenIfNeeded(
+  userId: string,
+  remoteWhatsNewSeen: number
+): Promise<number> {
+  if (!userId) return remoteWhatsNewSeen;
+
+  if (remoteWhatsNewSeen >= WHATS_NEW_VERSION) {
+    setLocalWhatsNewSeen(userId, remoteWhatsNewSeen);
+    clearPendingWhatsNewSeen(userId);
+    return remoteWhatsNewSeen;
+  }
+
+  const pendingVersion = getPendingWhatsNewSeen(userId);
+  if (pendingVersion > remoteWhatsNewSeen && isSupabaseConfigured) {
+    try {
+      const { error } = await supabase
+        .from('user_private')
+        .upsert([{ user_id: userId, whats_new_seen: pendingVersion }], {
+          onConflict: 'user_id',
+        });
+      if (!error) {
+        setLocalWhatsNewSeen(userId, pendingVersion);
+        clearPendingWhatsNewSeen(userId);
+        return pendingVersion;
+      }
+    } catch {}
+    return pendingVersion;
+  }
+
+  return Math.max(remoteWhatsNewSeen, getLocalWhatsNewSeen(userId));
 }
 

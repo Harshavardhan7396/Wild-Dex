@@ -5,6 +5,7 @@ import {
   FavoriteSpeciesItem,
   fetchMyUserPrivate,
   syncPendingTourVersionIfNeeded,
+  syncPendingWhatsNewSeenIfNeeded,
   upsertMyUserPrivate,
 } from '../services/userPrivateService';
 
@@ -52,6 +53,7 @@ export interface UserProfile {
   bio?: string;
   location?: string;
   tourVersion?: number;
+  whatsNewSeen?: number;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -162,10 +164,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const onboardingDone = privateData?.onboardingDone === true;
-      const tourVersion = await syncPendingTourVersionIfNeeded(
-        authUser.id,
-        privateData?.tourVersion ?? 0
-      );
+      const [tourVersion, whatsNewSeen] = await Promise.all([
+        syncPendingTourVersionIfNeeded(
+          authUser.id,
+          privateData?.tourVersion ?? 0
+        ),
+        syncPendingWhatsNewSeenIfNeeded(
+          authUser.id,
+          privateData?.whatsNewSeen ?? 0
+        ),
+      ]);
       const interests = privateData?.interests ?? [];
       const favoriteSpecies = privateData?.favoriteSpecies ?? [];
       const locationConsent = Boolean(privateData?.locationConsent);
@@ -221,6 +229,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           bio: typeof data.bio === 'string' ? data.bio : '',
           location: locationSummary,
           tourVersion,
+          whatsNewSeen,
           createdAt: data.created_at,
           updatedAt: data.created_at,
         });
@@ -248,6 +257,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           bio: 'Exploring biodiversity with WildDex.',
           location: locationSummary,
           tourVersion,
+          whatsNewSeen,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         };

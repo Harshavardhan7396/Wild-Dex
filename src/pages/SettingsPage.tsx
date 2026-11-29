@@ -14,11 +14,13 @@ import {
 } from '../services/groupsService';
 import { Avatar } from '../components/common/Avatar';
 import { useTour } from '../contexts/TourContext';
+import { useWhatsNew } from '../contexts/WhatsNewContext';
 
 export const SettingsPage: React.FC = () => {
   const navigate = useNavigate();
   const { currentUser, userProfile, setAuthModalOpen, saveOnboardingPreferences, updateUserProfile } = useAuth();
   const { startReplayTour } = useTour();
+  const { openWhatsNewManual } = useWhatsNew();
   const [darkMode, setDarkMode] = useState(false);
   const [language, setLanguage] = useState('English');
   const [offlineDownloaded, setOfflineDownloaded] = useState(true);
@@ -322,6 +324,30 @@ export const SettingsPage: React.FC = () => {
             className="px-3.5 py-1.5 min-h-[38px] rounded-full bg-secondary-container text-on-secondary-container font-label-sm text-label-sm font-semibold hover:opacity-95 shrink-0 transition-opacity"
           >
             Replay tour
+          </button>
+        </div>
+
+        {/* What's New */}
+        <div className="flex items-center justify-between gap-3 py-1 border-t border-outline-variant/20 pt-2">
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <div className="w-9 h-9 rounded-full bg-surface-container flex items-center justify-center text-primary shrink-0">
+              <span className="material-symbols-outlined text-[20px]">auto_awesome</span>
+            </div>
+            <div className="min-w-0">
+              <p className="font-label-md text-label-md font-semibold text-on-surface">
+                Updates
+              </p>
+              <p className="font-body-sm text-body-sm text-on-surface-variant">
+                Check recent features added to WildDex
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={openWhatsNewManual}
+            className="px-3.5 py-1.5 min-h-[38px] rounded-full bg-secondary-container text-on-secondary-container font-label-sm text-label-sm font-semibold hover:opacity-95 shrink-0 transition-opacity"
+          >
+            See what&apos;s new
           </button>
         </div>
       </div>
