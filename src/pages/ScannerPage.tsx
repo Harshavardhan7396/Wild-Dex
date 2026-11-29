@@ -34,6 +34,33 @@ import {
   AskQuestionPrefill,
 } from '../components/ask/AskQuestionFormModal';
 import { AskQuestion, mapScanCategoryToAskCategory } from '../services/askService';
+import { GroupIcon } from '../components/groups/GroupIcon';
+import { InterestGroupItem, listGroups } from '../services/groupsService';
+
+const PLANT_OR_ANIMAL_CATEGORIES = new Set([
+  'plants',
+  'plant',
+  'mammals',
+  'mammal',
+  'birds',
+  'bird',
+  'reptiles',
+  'reptile',
+  'amphibians',
+  'amphibian',
+  'insects',
+  'insect',
+  'arachnid',
+  'arachnids',
+  'marine',
+  'fish',
+  'animal',
+  'animals',
+]);
+
+function isPlantOrAnimalCategory(category?: string): boolean {
+  return PLANT_OR_ANIMAL_CATEGORIES.has((category || '').trim().toLowerCase());
+}
 
 export const ScannerPage: React.FC = () => {
   const navigate = useNavigate();
@@ -79,6 +106,10 @@ export const ScannerPage: React.FC = () => {
   const [carePrefill, setCarePrefill] = useState<CareSubjectPrefill | null>(null);
   const [askModalOpen, setAskModalOpen] = useState(false);
   const [askPrefill, setAskPrefill] = useState<AskQuestionPrefill | null>(null);
+  const [groupPickerOpen, setGroupPickerOpen] = useState(false);
+  const [joinedGroupsForShare, setJoinedGroupsForShare] = useState<InterestGroupItem[]>([]);
+  const [joinedGroupsLoading, setJoinedGroupsLoading] = useState(false);
+  const [joinedGroupsError, setJoinedGroupsError] = useState<string | null>(null);
   const [isSavingToDex, setIsSavingToDex] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [selectedAlbumId, setSelectedAlbumId] = useState('default');
@@ -94,6 +125,58 @@ export const ScannerPage: React.FC = () => {
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 3000);
+  };
+
+  const loadJoinedGroupsForShare = useCallback(async () => {
+    if (!currentUser) return;
+    setJoinedGroupsLoading(true);
+    setJoinedGroupsError(null);
+    try {
+      const all = await listGroups();
+      setJoinedGroupsForShare(all.filter((g) => g.isMember));
+    } catch (err: unknown) {
+      setJoinedGroupsError(
+        err instanceof Error ? err.message : 'Could not load your groups.'
+      );
+    } finally {
+      setJoinedGroupsLoading(false);
+    }
+  }, [currentUser]);
+
+  const handleOpenGroupSharePicker = () => {
+    if (!currentUser) {
+      setAuthModalOpen(true);
+      showToast('Please sign in to share in a group');
+      return;
+    }
+    setGroupPickerOpen(true);
+    loadJoinedGroupsForShare();
+  };
+
+  const handleSelectGroupForShare = (group: InterestGroupItem) => {
+    if (!scanResult) return;
+    const commonName = (scanResult.commonName || '').trim();
+    const sciName = (scanResult.scientificName || '').trim();
+    const hasSci = Boolean(sciName && sciName !== 'N/A');
+    const title = commonName
+      ? (hasSci ? `${commonName} (${sciName})` : commonName).slice(0, 120)
+      : 'Species sighting';
+    const body = commonName
+      ? `Spotted ${commonName}${hasSci ? ` (${sciName})` : ''}!`
+      : 'Sharing a sighting.';
+    const photoSourceUrl =
+      capturedImage || (scanResult.enrichedPhotos && scanResult.enrichedPhotos[0]) || '';
+
+    setGroupPickerOpen(false);
+    navigate(`/groups/${encodeURIComponent(group.slug)}`, {
+      state: {
+        prefillPost: {
+          title,
+          body,
+          photoSourceUrl,
+        },
+      },
+    });
   };
 
   // Initialize camera with getUserMedia
@@ -1461,6 +1544,19 @@ export const ScannerPage: React.FC = () => {
             </button>
           )}
 
+          {!scanResult.notASpecies && isPlantOrAnimalCategory(scanResult.category) && (
+            <button
+              type="button"
+              onClick={handleOpenGroupSharePicker}
+              className="w-full min-h-[40px] px-4 rounded-full bg-surface-container hover:bg-surface-container-high text-on-surface font-label-md text-xs sm:text-label-md font-semibold flex items-center justify-center gap-2 transition-colors active:scale-95"
+            >
+              <span className="material-symbols-outlined text-[18px] text-primary" aria-hidden="true">
+                groups
+              </span>
+              <span>Share in a group</span>
+            </button>
+          )}
+
           {/* Scan Result Footer: Safety Guide Link on every scan */}
           <div className="pt-2 border-t border-outline-variant/20 flex items-center justify-center">
             <Link
@@ -1817,6 +1913,106 @@ export const ScannerPage: React.FC = () => {
           showToast('Posted to Ask the community');
         }}
       />
+
+      {/* MODAL: PICK JOINED GROUP TO SHARE SCAN RESULT */}
+      {groupPickerOpen && scanResult && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="share-group-picker-title"
+          onClick={() => setGroupPickerOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm bg-surface rounded-3xl p-5 shadow-2xl border border-outline-variant/30 space-y-4 max-h-[85vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-outline-variant/20">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="material-symbols-outlined text-primary text-[22px] shrink-0">
+                  groups
+                </span>
+                <h3
+                  id="share-group-picker-title"
+                  className="font-headline-sm text-base text-on-surface font-bold truncate"
+                >
+                  Share in a group
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setGroupPickerOpen(false)}
+                aria-label="Close group picker"
+                className="w-8 h-8 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container shrink-0"
+              >
+                <span className="material-symbols-outlined text-[20px]">close</span>
+              </button>
+            </div>
+
+            <div className="overflow-y-auto space-y-2 pr-0.5">
+              {joinedGroupsLoading ? (
+                <div className="space-y-2 animate-pulse" aria-label="Loading joined groups">
+                  {[0, 1, 2].map((idx) => (
+                    <div key={idx} className="h-14 rounded-2xl bg-surface-container-high" />
+                  ))}
+                </div>
+              ) : joinedGroupsError ? (
+                <div className="p-4 rounded-2xl bg-error-container/25 border border-error/35 text-center space-y-2.5">
+                  <p className="text-xs text-error font-medium">{joinedGroupsError}</p>
+                  <button
+                    type="button"
+                    onClick={loadJoinedGroupsForShare}
+                    className="px-4 py-1.5 min-h-[38px] rounded-full bg-error text-on-error text-xs font-semibold"
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : joinedGroupsForShare.length === 0 ? (
+                <div className="p-4 rounded-2xl bg-surface-container-low border border-outline-variant/25 text-center space-y-3">
+                  <p className="text-sm text-on-surface-variant">
+                    You have not joined any groups yet. Join a group first to share sightings there.
+                  </p>
+                  <Link
+                    to="/groups"
+                    onClick={() => setGroupPickerOpen(false)}
+                    className="inline-flex items-center justify-center px-5 py-2.5 min-h-[42px] rounded-full bg-primary text-on-primary text-xs font-semibold"
+                  >
+                    Find groups
+                  </Link>
+                </div>
+              ) : (
+                joinedGroupsForShare.map((group) => (
+                  <button
+                    key={group.id}
+                    type="button"
+                    onClick={() => handleSelectGroupForShare(group)}
+                    className="w-full p-3 rounded-2xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/25 flex items-center justify-between gap-3 text-left transition-colors"
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <div className="w-10 h-10 rounded-xl bg-secondary-container/50 text-primary flex items-center justify-center shrink-0">
+                        <GroupIcon icon={group.icon} className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="font-label-md text-sm font-bold text-on-surface truncate">
+                          {group.name}
+                        </p>
+                        {group.description && (
+                          <p className="text-xs text-on-surface-variant truncate">
+                            {group.description}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <span className="material-symbols-outlined text-[18px] text-on-surface-variant shrink-0">
+                      arrow_forward
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

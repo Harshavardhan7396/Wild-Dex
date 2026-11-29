@@ -1,36 +1,61 @@
 import React, { Suspense, lazy, useState, useEffect, useRef } from 'react';
-import { HashRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { HashRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
 import { AppLayout } from './components/layout/AppLayout';
+import { RouteErrorBoundary } from './components/common/RouteErrorBoundary';
+import { NotFoundPage } from './components/common/NotFoundPage';
 import { HomePage } from './pages/HomePage';
 import { OnboardingPage } from './pages/OnboardingPage';
 import { LoginPage } from './pages/LoginPage';
 
-const ExplorePage = lazy(() => import('./pages/ExplorePage').then((m) => ({ default: m.ExplorePage })));
-const SpeciesDetailPage = lazy(() => import('./pages/SpeciesDetailPage').then((m) => ({ default: m.SpeciesDetailPage })));
-const ScannerPage = lazy(() => import('./pages/ScannerPage').then((m) => ({ default: m.ScannerPage })));
-const ComparisonPage = lazy(() => import('./pages/ComparisonPage').then((m) => ({ default: m.ComparisonPage })));
-const LifecyclePage = lazy(() => import('./pages/LifecyclePage').then((m) => ({ default: m.LifecyclePage })));
-const HealthCheckerPage = lazy(() => import('./pages/HealthCheckerPage').then((m) => ({ default: m.HealthCheckerPage })));
-const CollectionPage = lazy(() => import('./pages/CollectionPage').then((m) => ({ default: m.CollectionPage })));
-const ProfilePage = lazy(() => import('./pages/ProfilePage').then((m) => ({ default: m.ProfilePage })));
-const FeedPage = lazy(() => import('./pages/FeedPage').then((m) => ({ default: m.FeedPage })));
-const InviteFriendsPage = lazy(() => import('./pages/InviteFriendsPage').then((m) => ({ default: m.InviteFriendsPage })));
-const SharedCollectionPage = lazy(() => import('./pages/SharedCollectionPage').then((m) => ({ default: m.SharedCollectionPage })));
-const JoinAlbumPage = lazy(() => import('./pages/JoinAlbumPage').then((m) => ({ default: m.JoinAlbumPage })));
-const LeaderboardPage = lazy(() => import('./pages/LeaderboardPage').then((m) => ({ default: m.LeaderboardPage })));
-const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
-const PublicProfilePage = lazy(() => import('./pages/PublicProfilePage').then((m) => ({ default: m.PublicProfilePage })));
-const MessagesPage = lazy(() => import('./pages/MessagesPage').then((m) => ({ default: m.MessagesPage })));
-const ChatPage = lazy(() => import('./pages/ChatPage').then((m) => ({ default: m.ChatPage })));
-const CarePage = lazy(() => import('./pages/CarePage').then((m) => ({ default: m.CarePage })));
-const CareDetailPage = lazy(() => import('./pages/CareDetailPage').then((m) => ({ default: m.CareDetailPage })));
-const AskPage = lazy(() => import('./pages/AskPage').then((m) => ({ default: m.AskPage })));
-const AskDetailPage = lazy(() => import('./pages/AskDetailPage').then((m) => ({ default: m.AskDetailPage })));
-const LifeListPage = lazy(() => import('./pages/LifeListPage').then((m) => ({ default: m.LifeListPage })));
-const LifeListDetailPage = lazy(() => import('./pages/LifeListDetailPage').then((m) => ({ default: m.LifeListDetailPage })));
-const YearReviewPage = lazy(() => import('./pages/YearReviewPage').then((m) => ({ default: m.YearReviewPage })));
-const SafetyPage = lazy(() => import('./pages/SafetyPage').then((m) => ({ default: m.SafetyPage })));
-const SafetyDetailPage = lazy(() => import('./pages/SafetyDetailPage').then((m) => ({ default: m.SafetyDetailPage })));
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  importer: () => Promise<{ default: T }>
+) {
+  return lazy(async () => {
+    const delays = [250, 700];
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= delays.length; attempt++) {
+      try {
+        return await importer();
+      } catch (err) {
+        lastError = err;
+        if (attempt < delays.length) {
+          await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+        }
+      }
+    }
+    throw lastError;
+  });
+}
+
+const ExplorePage = lazyWithRetry(() => import('./pages/ExplorePage').then((m) => ({ default: m.ExplorePage })));
+const SpeciesDetailPage = lazyWithRetry(() => import('./pages/SpeciesDetailPage').then((m) => ({ default: m.SpeciesDetailPage })));
+const ScannerPage = lazyWithRetry(() => import('./pages/ScannerPage').then((m) => ({ default: m.ScannerPage })));
+const ComparisonPage = lazyWithRetry(() => import('./pages/ComparisonPage').then((m) => ({ default: m.ComparisonPage })));
+const LifecyclePage = lazyWithRetry(() => import('./pages/LifecyclePage').then((m) => ({ default: m.LifecyclePage })));
+const HealthCheckerPage = lazyWithRetry(() => import('./pages/HealthCheckerPage').then((m) => ({ default: m.HealthCheckerPage })));
+const CollectionPage = lazyWithRetry(() => import('./pages/CollectionPage').then((m) => ({ default: m.CollectionPage })));
+const ProfilePage = lazyWithRetry(() => import('./pages/ProfilePage').then((m) => ({ default: m.ProfilePage })));
+const FeedPage = lazyWithRetry(() => import('./pages/FeedPage').then((m) => ({ default: m.FeedPage })));
+const InviteFriendsPage = lazyWithRetry(() => import('./pages/InviteFriendsPage').then((m) => ({ default: m.InviteFriendsPage })));
+const SharedCollectionPage = lazyWithRetry(() => import('./pages/SharedCollectionPage').then((m) => ({ default: m.SharedCollectionPage })));
+const JoinAlbumPage = lazyWithRetry(() => import('./pages/JoinAlbumPage').then((m) => ({ default: m.JoinAlbumPage })));
+const LeaderboardPage = lazyWithRetry(() => import('./pages/LeaderboardPage').then((m) => ({ default: m.LeaderboardPage })));
+const SettingsPage = lazyWithRetry(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const PublicProfilePage = lazyWithRetry(() => import('./pages/PublicProfilePage').then((m) => ({ default: m.PublicProfilePage })));
+const MessagesPage = lazyWithRetry(() => import('./pages/MessagesPage').then((m) => ({ default: m.MessagesPage })));
+const ChatPage = lazyWithRetry(() => import('./pages/ChatPage').then((m) => ({ default: m.ChatPage })));
+const CarePage = lazyWithRetry(() => import('./pages/CarePage').then((m) => ({ default: m.CarePage })));
+const CareDetailPage = lazyWithRetry(() => import('./pages/CareDetailPage').then((m) => ({ default: m.CareDetailPage })));
+const AskPage = lazyWithRetry(() => import('./pages/AskPage').then((m) => ({ default: m.AskPage })));
+const AskDetailPage = lazyWithRetry(() => import('./pages/AskDetailPage').then((m) => ({ default: m.AskDetailPage })));
+const LifeListPage = lazyWithRetry(() => import('./pages/LifeListPage').then((m) => ({ default: m.LifeListPage })));
+const LifeListDetailPage = lazyWithRetry(() => import('./pages/LifeListDetailPage').then((m) => ({ default: m.LifeListDetailPage })));
+const YearReviewPage = lazyWithRetry(() => import('./pages/YearReviewPage').then((m) => ({ default: m.YearReviewPage })));
+const SafetyPage = lazyWithRetry(() => import('./pages/SafetyPage').then((m) => ({ default: m.SafetyPage })));
+const SafetyDetailPage = lazyWithRetry(() => import('./pages/SafetyDetailPage').then((m) => ({ default: m.SafetyDetailPage })));
+const GroupsPage = lazyWithRetry(() => import('./pages/GroupsPage').then((m) => ({ default: m.GroupsPage })));
+const GroupDetailPage = lazyWithRetry(() => import('./pages/GroupDetailPage').then((m) => ({ default: m.GroupDetailPage })));
+const AdminPage = lazyWithRetry(() => import('./pages/AdminPage').then((m) => ({ default: m.AdminPage })));
 
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { AuthModal } from './components/auth/AuthModal';
@@ -159,6 +184,15 @@ function AppContent() {
     <HashRouter>
       <PendingInviteRedirect enabled={Boolean(currentUser && userProfile?.onboardingCompleted)} />
       <AuthModal />
+      <AppRoutesWithBoundary />
+    </HashRouter>
+  );
+}
+
+function AppRoutesWithBoundary() {
+  const location = useLocation();
+  return (
+    <RouteErrorBoundary resetKey={location.pathname}>
       <Suspense
         fallback={
           <div className="min-h-screen bg-surface flex items-center justify-center p-6">
@@ -195,6 +229,8 @@ function AppContent() {
             <Route path="/ask/:id" element={<AskDetailPage />} />
             <Route path="/safety" element={<SafetyPage />} />
             <Route path="/safety/:slug" element={<SafetyDetailPage />} />
+            <Route path="/groups" element={<GroupsPage />} />
+            <Route path="/groups/:slug" element={<GroupDetailPage />} />
             <Route path="/invite" element={<InviteFriendsPage />} />
             <Route path="/shared-collection" element={<SharedCollectionPage />} />
             <Route path="/shared-collection/:albumId" element={<SharedCollectionPage />} />
@@ -202,11 +238,12 @@ function AppContent() {
             <Route path="/leaderboard" element={<LeaderboardPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/onboarding" element={<OnboardingPage />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
+            <Route path="/admin" element={<AdminPage />} />
+            <Route path="*" element={<NotFoundPage />} />
           </Route>
         </Routes>
       </Suspense>
-    </HashRouter>
+    </RouteErrorBoundary>
   );
 }
 

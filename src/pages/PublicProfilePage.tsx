@@ -32,6 +32,11 @@ import {
   ProfileAnswersTab,
   ProfileQuestionsTab,
 } from '../components/ask/ProfileAskTabs';
+import { GroupIcon } from '../components/groups/GroupIcon';
+import {
+  JoinedGroupSummary,
+  fetchUserJoinedGroups,
+} from '../services/groupsService';
 
 const REPORT_REASONS = [
   'Spam or misleading sightings',
@@ -89,6 +94,7 @@ export const PublicProfilePage: React.FC = () => {
   const [userAnswers, setUserAnswers] = useState<ProfileAskAnswer[]>([]);
   const [answersLoading, setAnswersLoading] = useState(false);
   const [answersError, setAnswersError] = useState<string | null>(null);
+  const [joinedGroups, setJoinedGroups] = useState<JoinedGroupSummary[]>([]);
 
   // Follow sheet state
   const [followSheetOpen, setFollowSheetOpen] = useState(false);
@@ -214,6 +220,7 @@ export const PublicProfilePage: React.FC = () => {
     setCollectionItems([]);
     setUserQuestions([]);
     setUserAnswers([]);
+    setJoinedGroups([]);
     setHelperCount(0);
     setPostsError(null);
     setCollectionError(null);
@@ -243,7 +250,13 @@ export const PublicProfilePage: React.FC = () => {
         .then((count) => setHelperCount(count))
         .catch(() => setHelperCount(0));
 
-      // Only load public posts, public collection, and Q&A when permitted
+      // Only load public posts, collection, Q&A, and joined groups for public profiles or own profile
+      if (loaded.isPublic || isSelf) {
+        fetchUserJoinedGroups(loaded.id)
+          .then((groups) => setJoinedGroups(groups))
+          .catch(() => setJoinedGroups([]));
+      }
+
       if (loaded.isPublic) {
         setActiveTab('posts');
         await Promise.all([
@@ -857,6 +870,27 @@ export const PublicProfilePage: React.FC = () => {
                     <span className="font-headline-sm text-xl text-primary font-bold tabular-nums shrink-0">
                       {helperCount}
                     </span>
+                  </div>
+                )}
+
+                {/* Joined Interest Groups Chips (only for public profiles or own profile) */}
+                {(profile.isPublic || isOwnProfile) && joinedGroups.length > 0 && (
+                  <div className="pt-1 space-y-1.5">
+                    <p className="font-label-sm text-[11px] text-on-surface-variant font-semibold">
+                      Groups
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {joinedGroups.map((g) => (
+                        <Link
+                          key={g.id}
+                          to={`/groups/${encodeURIComponent(g.slug)}`}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-secondary-container/55 hover:bg-secondary-container text-on-secondary-container font-label-sm text-xs font-semibold transition-colors"
+                        >
+                          <GroupIcon icon={g.icon} className="w-3.5 h-3.5 shrink-0" />
+                          <span>{g.name}</span>
+                        </Link>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>

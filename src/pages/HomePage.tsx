@@ -23,6 +23,11 @@ import {
   getReminderTypeMeta,
   listDueCareRemindersAcrossSubjects,
 } from '../services/careService';
+import { GroupIcon } from '../components/groups/GroupIcon';
+import {
+  HomeGroupPreview,
+  fetchMyGroupsWithLatestPost,
+} from '../services/groupsService';
 
 export const HomePage: React.FC = () => {
   const navigate = useNavigate();
@@ -66,6 +71,11 @@ export const HomePage: React.FC = () => {
     message: string;
     reminder: DueCareReminderItem;
   } | null>(null);
+
+  // "Your groups" preview state
+  const [myGroups, setMyGroups] = useState<HomeGroupPreview[]>([]);
+  const [myGroupsLoading, setMyGroupsLoading] = useState(false);
+  const [myGroupsError, setMyGroupsError] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -169,6 +179,30 @@ export const HomePage: React.FC = () => {
       window.removeEventListener(CARE_REMINDERS_REFRESH_EVENT, handleRefresh);
     };
   }, [currentUser?.id, loadDueCareReminders]);
+
+  const loadMyGroups = useCallback(async () => {
+    if (!currentUser?.id) {
+      setMyGroups([]);
+      setMyGroupsError(null);
+      setMyGroupsLoading(false);
+      return;
+    }
+
+    setMyGroupsLoading(true);
+    setMyGroupsError(null);
+    try {
+      const items = await fetchMyGroupsWithLatestPost(3);
+      setMyGroups(items);
+    } catch (err: any) {
+      setMyGroupsError(err?.message || 'Could not load your groups right now.');
+    } finally {
+      setMyGroupsLoading(false);
+    }
+  }, [currentUser?.id]);
+
+  useEffect(() => {
+    loadMyGroups();
+  }, [loadMyGroups]);
 
   const handleCompleteDueCare = useCallback(
     async (reminder: DueCareReminderItem) => {
@@ -578,6 +612,103 @@ export const HomePage: React.FC = () => {
             )}
           </section>
         )}
+
+      {/* YOUR GROUPS CARD */}
+      <section aria-label="Your groups" className="px-3 sm:px-margin py-space-xs">
+        {currentUser && myGroupsLoading ? (
+          <div className="p-4 rounded-3xl bg-surface-container-low border border-outline-variant/25 space-y-3 animate-pulse">
+            <div className="flex items-center justify-between gap-2">
+              <div className="h-5 w-32 rounded bg-surface-container-high" />
+              <div className="h-4 w-20 rounded bg-surface-container-high" />
+            </div>
+            <div className="h-14 rounded-2xl bg-surface-container-high" />
+          </div>
+        ) : currentUser && myGroupsError ? (
+          <div className="p-4 rounded-2xl bg-error-container/25 border border-error/40 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+              <span className="material-symbols-outlined text-[20px] text-error shrink-0 mt-0.5">
+                error
+              </span>
+              <p className="font-body-sm text-body-sm text-error">{myGroupsError}</p>
+            </div>
+            <button
+              type="button"
+              onClick={loadMyGroups}
+              className="px-4 min-h-[40px] rounded-full bg-error text-on-error font-label-md text-xs font-bold shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
+          <div className="p-4 sm:p-5 rounded-3xl bg-surface-container-lowest border border-outline-variant/25 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-secondary-container/50 text-primary flex items-center justify-center shrink-0">
+                  <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                    groups
+                  </span>
+                </div>
+                <h2 className="font-headline-sm text-base sm:text-lg font-bold text-primary">
+                  Your groups
+                </h2>
+              </div>
+
+              <Link
+                to="/groups"
+                className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[36px] rounded-full bg-surface-container-low hover:bg-surface-container text-primary font-label-sm text-xs font-semibold shrink-0"
+              >
+                <span>Find groups</span>
+                <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                  chevron_right
+                </span>
+              </Link>
+            </div>
+
+            {!currentUser || myGroups.length === 0 ? (
+              <div className="p-3.5 rounded-2xl bg-surface-container-low/70 border border-outline-variant/20 flex flex-wrap items-center justify-between gap-3">
+                <p className="font-body-sm text-sm text-on-surface-variant min-w-0 flex-1">
+                  Join a group to meet people who share your hobby
+                </p>
+                <Link
+                  to="/groups"
+                  className="px-4 py-2 min-h-[40px] rounded-full bg-primary text-on-primary font-label-md text-xs font-bold inline-flex items-center shrink-0 hover:opacity-95"
+                >
+                  Browse groups
+                </Link>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {myGroups.slice(0, 3).map((group) => (
+                  <Link
+                    key={group.id}
+                    to={`/groups/${encodeURIComponent(group.slug)}`}
+                    className="p-3 rounded-2xl bg-surface-container-low/70 hover:bg-surface-container border border-outline-variant/20 flex items-center justify-between gap-3 transition-colors group"
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <div className="w-9 h-9 rounded-xl bg-surface-container-lowest border border-outline-variant/25 text-primary flex items-center justify-center shrink-0">
+                        <GroupIcon icon={group.icon} className="w-[18px] h-[18px]" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="font-label-md text-sm font-bold text-on-surface group-hover:text-primary transition-colors truncate">
+                          {group.name}
+                        </p>
+                        <p className="text-xs text-on-surface-variant truncate mt-0.5">
+                          {group.latestPostTitle
+                            ? `Latest: ${group.latestPostTitle}`
+                            : 'No posts yet'}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="material-symbols-outlined text-[18px] text-on-surface-variant group-hover:text-primary shrink-0">
+                      chevron_right
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
 
       {/* FOR YOU SECTION */}
       <section className="px-3 sm:px-margin py-space-sm flex flex-col gap-3">

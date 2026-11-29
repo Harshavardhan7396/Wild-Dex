@@ -25,6 +25,11 @@ import {
   ProfileAnswersTab,
   ProfileQuestionsTab,
 } from '../components/ask/ProfileAskTabs';
+import { GroupIcon } from '../components/groups/GroupIcon';
+import {
+  JoinedGroupSummary,
+  fetchUserJoinedGroups,
+} from '../services/groupsService';
 
 export const ProfilePage: React.FC = () => {
   const { currentUser, userProfile, logout } = useAuth();
@@ -42,6 +47,7 @@ export const ProfilePage: React.FC = () => {
   const [answersError, setAnswersError] = useState<string | null>(null);
   const [followSheetOpen, setFollowSheetOpen] = useState(false);
   const [followSheetTab, setFollowSheetTab] = useState<FollowListKind>('followers');
+  const [joinedGroups, setJoinedGroups] = useState<JoinedGroupSummary[]>([]);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
@@ -80,6 +86,7 @@ export const ProfilePage: React.FC = () => {
       setFollowersCount(0);
       setFollowingCount(0);
       setHelperCount(0);
+      setJoinedGroups([]);
       setMyQuestions([]);
       setMyAnswers([]);
       return;
@@ -92,13 +99,15 @@ export const ProfilePage: React.FC = () => {
       getFirebaseUserCollection(currentUser.uid).catch(() => [] as FirebaseCollectionItem[]),
       fetchUserFollowCounts(currentUser.id).catch(() => ({ followersCount: 0, followingCount: 0 })),
       fetchHelperCount(currentUser.id).catch(() => 0),
+      fetchUserJoinedGroups(currentUser.id).catch(() => [] as JoinedGroupSummary[]),
     ])
-      .then(([items, counts, helpers]) => {
+      .then(([items, counts, helpers, groups]) => {
         if (cancelled) return;
         setUserSpecimens(items);
         setFollowersCount(counts.followersCount);
         setFollowingCount(counts.followingCount);
         setHelperCount(helpers);
+        setJoinedGroups(groups);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -369,6 +378,27 @@ export const ProfilePage: React.FC = () => {
               {helperCount}
             </span>
           </div>
+
+          {/* Joined Interest Groups Chips */}
+          {joinedGroups.length > 0 && (
+            <div className="pt-1 space-y-1.5">
+              <p className="font-label-sm text-[11px] text-on-surface-variant font-semibold">
+                Groups
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {joinedGroups.map((g) => (
+                  <Link
+                    key={g.id}
+                    to={`/groups/${encodeURIComponent(g.slug)}`}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-secondary-container/55 hover:bg-secondary-container text-on-secondary-container font-label-sm text-xs font-semibold transition-colors"
+                  >
+                    <GroupIcon icon={g.icon} className="w-3.5 h-3.5 shrink-0" />
+                    <span>{g.name}</span>
+                  </Link>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

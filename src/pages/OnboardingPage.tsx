@@ -1,7 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Check } from 'lucide-react';
 import { useAuth, FavoriteSpeciesItem } from '../contexts/AuthContext';
 import { fetchMyUserPrivate } from '../services/userPrivateService';
+import { GroupIcon } from '../components/groups/GroupIcon';
+import {
+  InterestGroupItem,
+  joinGroup,
+  leaveGroup,
+  listGroups,
+} from '../services/groupsService';
 
 interface InterestGroup {
   id: string;
@@ -169,7 +177,7 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ fullScreen = fal
   const { userProfile, saveOnboardingPreferences } = useAuth();
   const isEditMode = searchParams.get('edit') === '1';
 
-  const [currentStep, setCurrentStep] = useState<1 | 2>(1);
+  const [currentStep, setCurrentStep] = useState<1 | 2 | 3>(1);
   const [selectedInterests, setSelectedInterests] = useState<string[]>(
     () => userProfile?.interests ?? []
   );
@@ -183,6 +191,14 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ fullScreen = fal
   const [speciesLoading, setSpeciesLoading] = useState(false);
   const [speciesError, setSpeciesError] = useState<string | null>(null);
   const [speciesRetryTick, setSpeciesRetryTick] = useState(0);
+
+  // Step 3 Interest groups state
+  const [groups, setGroups] = useState<InterestGroupItem[]>([]);
+  const [groupsLoading, setGroupsLoading] = useState(false);
+  const [groupsError, setGroupsError] = useState<string | null>(null);
+  const [groupsLoadedOnce, setGroupsLoadedOnce] = useState(false);
+  const [busyGroupIds, setBusyGroupIds] = useState<Record<string, boolean>>({});
+  const [groupActionError, setGroupActionError] = useState<string | null>(null);
 
   // Save state
   const [saving, setSaving] = useState(false);
@@ -261,6 +277,77 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ fullScreen = fal
       controller.abort();
     };
   }, [speciesQuery, speciesRetryTick]);
+
+  const loadOnboardingGroups = useCallback(async () => {
+    setGroupsLoading(true);
+    setGroupsError(null);
+    setGroupActionError(null);
+    try {
+      const items = await listGroups();
+      setGroups(items);
+      setGroupsLoadedOnce(true);
+    } catch (err: unknown) {
+      setGroupsError(
+        err instanceof Error ? err.message : 'Could not load interest groups.'
+      );
+    } finally {
+      setGroupsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (currentStep === 3 && !groupsLoadedOnce && !groupsLoading) {
+      loadOnboardingGroups();
+    }
+  }, [currentStep, groupsLoadedOnce, groupsLoading, loadOnboardingGroups]);
+
+  const handleToggleOnboardingGroup = async (group: InterestGroupItem) => {
+    if (busyGroupIds[group.id]) return;
+
+    const wasMember = group.isMember;
+    const prevCount = group.memberCount;
+    setGroupActionError(null);
+    setBusyGroupIds((prev) => ({ ...prev, [group.id]: true }));
+
+    setGroups((prev) =>
+      prev.map((g) =>
+        g.id === group.id
+          ? {
+              ...g,
+              isMember: !wasMember,
+              memberCount: Math.max(0, prevCount + (wasMember ? -1 : 1)),
+            }
+          : g
+      )
+    );
+
+    try {
+      if (wasMember) {
+        await leaveGroup(group.id);
+      } else {
+        await joinGroup(group.id);
+      }
+    } catch (err: unknown) {
+      setGroups((prev) =>
+        prev.map((g) =>
+          g.id === group.id
+            ? { ...g, isMember: wasMember, memberCount: prevCount }
+            : g
+        )
+      );
+      setGroupActionError(
+        err instanceof Error
+          ? err.message
+          : `Could not ${wasMember ? 'leave' : 'join'} ${group.name}.`
+      );
+    } finally {
+      setBusyGroupIds((prev) => {
+        const next = { ...prev };
+        delete next[group.id];
+        return next;
+      });
+    }
+  };
 
   const toggleInterest = (id: string) => {
     setSaveError(null);
@@ -345,7 +432,7 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ fullScreen = fal
     }
   }
 
-  const progressPct = currentStep === 1 ? 50 : 100;
+  const progressPct = currentStep === 1 ? 33 : currentStep === 2 ? 66 : 100;
 
   return (
     <div
@@ -371,7 +458,7 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ fullScreen = fal
                   {isEditMode ? 'Edit my interests & favorites' : 'Welcome to WildDex'}
                 </p>
                 <p className="font-label-sm text-label-sm text-on-surface-variant">
-                  Step {currentStep} of 2
+                  Step {currentStep} of 3
                 </p>
               </div>
             </div>
@@ -488,7 +575,10 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ fullScreen = fal
               <button
                 type="button"
                 disabled={saving}
-                onClick={persistAndFinish}
+                onClick={() => {
+                  setSaveError(null);
+                  setCurrentStep(3);
+                }}
                 className="px-4 min-h-[40px] rounded-full bg-surface-container hover:bg-surface-container-high text-primary font-label-md text-label-md font-semibold shrink-0 disabled:opacity-50"
               >
                 Skip
@@ -698,6 +788,147 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ fullScreen = fal
           </div>
         )}
 
+        {/* STEP 3: Join groups you like */}
+        {currentStep === 3 && (
+          <div className="flex-1 flex flex-col space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-1 min-w-0 flex-1">
+                <h1 className="font-headline-lg text-[24px] sm:text-[28px] text-on-surface font-bold leading-tight">
+                  Join groups you like
+                </h1>
+                <p className="font-body-md text-body-md text-on-surface-variant">
+                  Join hobby rooms to share sightings and chat with people who love the same things.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={persistAndFinish}
+                className="px-4 min-h-[40px] rounded-full bg-surface-container hover:bg-surface-container-high text-primary font-label-md text-label-md font-semibold shrink-0 disabled:opacity-50"
+              >
+                Skip
+              </button>
+            </div>
+
+            {groupActionError && (
+              <div
+                role="alert"
+                className="p-3 rounded-2xl bg-error-container/30 border border-error/35 text-xs text-on-error-container font-medium"
+              >
+                {groupActionError}
+              </div>
+            )}
+
+            {groupsLoading && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 animate-pulse" aria-label="Loading groups">
+                {[0, 1, 2, 3].map((idx) => (
+                  <div
+                    key={idx}
+                    className="p-4 rounded-2xl bg-surface-container-low border border-outline-variant/20 space-y-3"
+                  >
+                    <div className="flex items-start gap-3">
+                      <div className="w-11 h-11 rounded-xl bg-surface-container-high shrink-0" />
+                      <div className="flex-1 space-y-2">
+                        <div className="h-4 w-2/3 rounded bg-surface-container-high" />
+                        <div className="h-3.5 w-full rounded bg-surface-container-high" />
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between pt-2 border-t border-outline-variant/15">
+                      <div className="h-3 w-24 rounded bg-surface-container-high" />
+                      <div className="h-9 w-20 rounded-full bg-surface-container-high" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {!groupsLoading && groupsError && (
+              <div className="p-4 rounded-2xl bg-error-container/25 border border-error/40 flex flex-wrap items-center justify-between gap-2">
+                <p className="font-body-sm text-body-sm text-error">{groupsError}</p>
+                <button
+                  type="button"
+                  onClick={loadOnboardingGroups}
+                  className="px-4 min-h-[40px] rounded-full bg-error text-on-error font-label-md text-label-md font-semibold shrink-0"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            {!groupsLoading && !groupsError && groups.length === 0 && (
+              <div className="p-6 rounded-2xl bg-surface-container-low border border-outline-variant/25 text-center">
+                <p className="font-body-sm text-sm text-on-surface-variant">
+                  No groups are available right now. You can skip this step and join anytime later.
+                </p>
+              </div>
+            )}
+
+            {!groupsLoading && !groupsError && groups.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {groups.map((group) => {
+                  const isBusy = Boolean(busyGroupIds[group.id]);
+                  const memberLabel =
+                    group.memberCount === 1
+                      ? '1 member'
+                      : `${group.memberCount} members`;
+                  const postLabel =
+                    group.postCount === 1
+                      ? '1 post'
+                      : `${group.postCount} posts`;
+
+                  return (
+                    <article
+                      key={group.id}
+                      className="p-4 rounded-2xl bg-surface-container-lowest border border-outline-variant/25 shadow-sm flex flex-col justify-between gap-3 min-w-0"
+                    >
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className="w-11 h-11 rounded-xl bg-secondary-container/45 text-primary flex items-center justify-center shrink-0">
+                          <GroupIcon icon={group.icon} className="w-5 h-5" />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <h2 className="font-headline-sm text-base text-on-surface font-bold leading-snug break-words">
+                            {group.name}
+                          </h2>
+                          {group.description && (
+                            <p className="font-body-sm text-xs text-on-surface-variant mt-1 line-clamp-2 leading-relaxed break-words">
+                              {group.description}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-outline-variant/20 min-w-0">
+                        <div className="flex items-center flex-wrap gap-x-1.5 text-xs text-on-surface-variant font-medium tabular-nums min-w-0">
+                          <span>{memberLabel}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{postLabel}</span>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleToggleOnboardingGroup(group)}
+                          aria-pressed={group.isMember}
+                          className={`px-4 py-2 min-h-[40px] rounded-full font-label-md text-xs font-semibold whitespace-nowrap shrink-0 inline-flex items-center justify-center gap-1.5 transition-all active:scale-[0.98] disabled:opacity-60 ${
+                            group.isMember
+                              ? 'bg-secondary-container text-on-secondary-container border border-secondary/30 hover:bg-secondary-container/80'
+                              : 'bg-primary text-on-primary shadow-sm hover:opacity-95'
+                          }`}
+                        >
+                          {group.isMember && (
+                            <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          )}
+                          <span>{group.isMember ? 'Joined' : 'Join'}</span>
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Save Error Banner with Retry */}
         {saveError && (
           <div className="mt-4 p-3.5 rounded-2xl bg-error-container/25 border border-error/40 flex flex-wrap items-center justify-between gap-2">
@@ -725,7 +956,7 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ fullScreen = fal
               disabled={saving}
               onClick={() => {
                 setSaveError(null);
-                setCurrentStep(1);
+                setCurrentStep(currentStep === 3 ? 2 : 1);
               }}
               className="px-5 min-h-[48px] rounded-full bg-surface-container hover:bg-surface-container-high text-on-surface font-label-lg text-label-lg font-semibold flex items-center justify-center gap-1.5 active:scale-95 transition-all disabled:opacity-50"
             >
@@ -743,6 +974,19 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({ fullScreen = fal
                 setCurrentStep(2);
               }}
               className="flex-1 min-h-[48px] rounded-full bg-primary hover:bg-primary-container text-on-primary font-label-lg text-label-lg font-bold flex items-center justify-center gap-2 shadow-md active:scale-[0.99] transition-all disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              <span>Next</span>
+              <span className="material-symbols-outlined text-[18px]">arrow_forward</span>
+            </button>
+          ) : currentStep === 2 ? (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => {
+                setSaveError(null);
+                setCurrentStep(3);
+              }}
+              className="flex-1 min-h-[48px] rounded-full bg-primary hover:bg-primary-container text-on-primary font-label-lg text-label-lg font-bold flex items-center justify-center gap-2 shadow-md active:scale-[0.99] transition-all disabled:opacity-60"
             >
               <span>Next</span>
               <span className="material-symbols-outlined text-[18px]">arrow_forward</span>

@@ -10,6 +10,19 @@ export default defineConfig(() => {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),
       },
+      dedupe: ['react', 'react-dom', 'react-router-dom'],
+    },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react-router-dom',
+        'lucide-react',
+        '@supabase/supabase-js',
+        'motion/react',
+        'leaflet',
+      ],
     },
     build: {
       rolldownOptions: {

@@ -10,6 +10,7 @@ import {
   CARE_REMINDERS_REFRESH_EVENT,
   hasDueCareReminders,
 } from '../../services/careService';
+import { checkIsAdmin } from '../../services/adminService';
 
 interface HeaderProps {
   title?: string;
@@ -34,6 +35,7 @@ export const ALL_NAV_ITEMS: NavItem[] = [
   { to: '/care', label: 'My Care', icon: 'yard', tier: 'secondary' },
   { to: '/feed', label: 'Community', icon: 'dynamic_feed', tier: 'secondary' },
   { to: '/ask', label: 'Ask', icon: 'live_help', tier: 'secondary' },
+  { to: '/groups', label: 'Groups', icon: 'groups', tier: 'secondary' },
   { to: '/safety', label: 'Safety', icon: 'health_and_safety', tier: 'secondary' },
   { to: '/messages', label: 'Messages', icon: 'chat', tier: 'drawer' },
   { to: '/shared-collection', label: 'Shared Collection', icon: 'group_work', tier: 'more' },
@@ -56,6 +58,7 @@ export const Header: React.FC<HeaderProps> = ({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [unreadTotal, setUnreadTotal] = useState(0);
   const [hasCareDue, setHasCareDue] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
   const moreDropdownRef = useRef<HTMLDivElement | null>(null);
   const avatarMenuRef = useRef<HTMLDivElement | null>(null);
   const hamburgerBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -129,6 +132,26 @@ export const Header: React.FC<HeaderProps> = ({
       window.removeEventListener('focus', handleCareEvent);
     };
   }, [currentUser?.id, refreshCareDue]);
+
+  useEffect(() => {
+    if (!currentUser?.id) {
+      setIsAdmin(false);
+      return;
+    }
+
+    let active = true;
+    checkIsAdmin()
+      .then((allowed) => {
+        if (active) setIsAdmin(allowed);
+      })
+      .catch(() => {
+        if (active) setIsAdmin(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.id]);
 
   // Close dropdowns on outside click or Escape key
   useEffect(() => {
@@ -510,6 +533,23 @@ export const Header: React.FC<HeaderProps> = ({
                         </Link>
                       );
                     })}
+                    {currentUser && isAdmin && (
+                      <Link
+                        to="/admin"
+                        role="menuitem"
+                        onClick={() => setAvatarMenuOpen(false)}
+                        className={`flex items-center gap-2.5 px-3.5 py-2.5 min-h-[44px] font-label-md text-label-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                          location.pathname.startsWith('/admin')
+                            ? 'bg-secondary-container/40 text-primary font-bold'
+                            : 'text-on-surface hover:bg-surface-container-low'
+                        }`}
+                      >
+                        <span className="material-symbols-outlined text-[18px] text-secondary" aria-hidden="true">
+                          admin_panel_settings
+                        </span>
+                        <span>Admin</span>
+                      </Link>
+                    )}
                   </div>
 
                   <div className="pt-1 border-t border-outline-variant/25">

@@ -1,9 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { fetchMyUserPrivate, UserPrivateData } from '../services/userPrivateService';
 import { deleteAllCareData } from '../services/careService';
 import { deleteAllAskData } from '../services/askService';
+import { GroupIcon } from '../components/groups/GroupIcon';
+import { GroupLeaveModal } from '../components/groups/GroupLeaveModal';
+import {
+  InterestGroupItem,
+  deleteAllMyGroupData,
+  leaveGroup,
+  listGroups,
+} from '../services/groupsService';
 
 export const SettingsPage: React.FC = () => {
   const navigate = useNavigate();
@@ -22,6 +30,15 @@ export const SettingsPage: React.FC = () => {
   const [showDeleteAskModal, setShowDeleteAskModal] = useState(false);
   const [deletingAskData, setDeletingAskData] = useState(false);
   const [deleteAskError, setDeleteAskError] = useState<string | null>(null);
+  const [showDeleteGroupModal, setShowDeleteGroupModal] = useState(false);
+  const [deletingGroupData, setDeletingGroupData] = useState(false);
+  const [deleteGroupError, setDeleteGroupError] = useState<string | null>(null);
+  const [myGroups, setMyGroups] = useState<InterestGroupItem[]>([]);
+  const [myGroupsLoading, setMyGroupsLoading] = useState(false);
+  const [myGroupsError, setMyGroupsError] = useState<string | null>(null);
+  const [leaveGroupTarget, setLeaveGroupTarget] = useState<InterestGroupItem | null>(null);
+  const [leavingGroupBusy, setLeavingGroupBusy] = useState(false);
+  const [leaveGroupError, setLeaveGroupError] = useState<string | null>(null);
   const [clearingPrefs, setClearingPrefs] = useState(false);
   const [prefsError, setPrefsError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -50,6 +67,32 @@ export const SettingsPage: React.FC = () => {
       active = false;
     };
   }, [currentUser?.id]);
+
+  const loadMyGroups = useCallback(async () => {
+    if (!currentUser?.id) {
+      setMyGroups([]);
+      setMyGroupsLoading(false);
+      setMyGroupsError(null);
+      return;
+    }
+
+    setMyGroupsLoading(true);
+    setMyGroupsError(null);
+    try {
+      const all = await listGroups();
+      setMyGroups(all.filter((g) => g.isMember));
+    } catch (err: unknown) {
+      setMyGroupsError(
+        err instanceof Error ? err.message : 'Could not load your groups.'
+      );
+    } finally {
+      setMyGroupsLoading(false);
+    }
+  }, [currentUser?.id]);
+
+  useEffect(() => {
+    loadMyGroups();
+  }, [loadMyGroups]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -136,6 +179,48 @@ export const SettingsPage: React.FC = () => {
       );
     } finally {
       setDeletingAskData(false);
+    }
+  };
+
+  const handleConfirmLeaveGroup = async () => {
+    if (!leaveGroupTarget || leavingGroupBusy) return;
+    const target = leaveGroupTarget;
+    const previousList = myGroups;
+
+    setLeaveGroupTarget(null);
+    setLeaveGroupError(null);
+    setLeavingGroupBusy(true);
+    setMyGroups((prev) => prev.filter((g) => g.id !== target.id));
+
+    try {
+      await leaveGroup(target.id);
+      showToast(`Left ${target.name}`);
+    } catch (err: unknown) {
+      setMyGroups(previousList);
+      setLeaveGroupError(
+        err instanceof Error ? err.message : `Could not leave ${target.name}.`
+      );
+    } finally {
+      setLeavingGroupBusy(false);
+    }
+  };
+
+  const handleDeleteAllGroupData = async () => {
+    if (!currentUser || deletingGroupData) return;
+    setDeletingGroupData(true);
+    setDeleteGroupError(null);
+    try {
+      await deleteAllMyGroupData();
+      setShowDeleteGroupModal(false);
+      showToast('All your group posts and comments have been deleted');
+    } catch (err: unknown) {
+      setDeleteGroupError(
+        err instanceof Error
+          ? err.message
+          : 'Could not delete your group posts and comments. Please try again.'
+      );
+    } finally {
+      setDeletingGroupData(false);
     }
   };
 
@@ -339,6 +424,105 @@ export const SettingsPage: React.FC = () => {
         </div>
       </div>
 
+      {/* My Groups */}
+      {currentUser && (
+        <div className="p-3 sm:p-space-md rounded-2xl bg-surface-container-low shadow-sm flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-headline-sm text-headline-sm text-on-surface">
+              My groups
+            </h2>
+            <Link
+              to="/groups"
+              className="text-xs font-semibold text-primary hover:underline"
+            >
+              Find groups
+            </Link>
+          </div>
+
+          {leaveGroupError && (
+            <div
+              role="alert"
+              className="p-3 rounded-xl bg-error-container/25 border border-error/35 flex flex-wrap items-center justify-between gap-2 text-xs text-on-error-container"
+            >
+              <span>{leaveGroupError}</span>
+              <button
+                type="button"
+                onClick={loadMyGroups}
+                className="px-3 py-1 rounded-full bg-surface text-primary font-semibold border border-outline-variant/40 shrink-0"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          {myGroupsLoading ? (
+            <div className="space-y-2 animate-pulse" aria-label="Loading my groups">
+              {[0, 1].map((idx) => (
+                <div
+                  key={idx}
+                  className="h-12 rounded-xl bg-surface-container-high"
+                />
+              ))}
+            </div>
+          ) : myGroupsError ? (
+            <div className="p-3 rounded-xl bg-error-container/25 border border-error/35 flex flex-wrap items-center justify-between gap-2">
+              <p className="font-body-sm text-xs text-error">{myGroupsError}</p>
+              <button
+                type="button"
+                onClick={loadMyGroups}
+                className="px-3 py-1 rounded-full bg-error text-on-error font-label-sm text-xs font-semibold shrink-0"
+              >
+                Retry
+              </button>
+            </div>
+          ) : myGroups.length === 0 ? (
+            <p className="font-body-sm text-body-sm text-on-surface-variant">
+              You have not joined any groups yet.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {myGroups.map((group) => (
+                <div
+                  key={group.id}
+                  className="p-2.5 rounded-xl bg-surface-container flex items-center justify-between gap-3"
+                >
+                  <Link
+                    to={`/groups/${encodeURIComponent(group.slug)}`}
+                    className="flex items-center gap-2.5 min-w-0 flex-1 group"
+                  >
+                    <div className="w-9 h-9 rounded-xl bg-secondary-container/50 text-primary flex items-center justify-center shrink-0">
+                      <GroupIcon icon={group.icon} className="w-[18px] h-[18px]" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="font-label-md text-sm font-semibold text-on-surface group-hover:text-primary truncate">
+                        {group.name}
+                      </p>
+                      <p className="font-body-sm text-[11px] text-on-surface-variant tabular-nums">
+                        {group.memberCount === 1
+                          ? '1 member'
+                          : `${group.memberCount} members`}
+                      </p>
+                    </div>
+                  </Link>
+
+                  <button
+                    type="button"
+                    disabled={leavingGroupBusy}
+                    onClick={() => {
+                      setLeaveGroupError(null);
+                      setLeaveGroupTarget(group);
+                    }}
+                    className="px-3.5 py-1.5 min-h-[38px] rounded-full bg-surface-container-high hover:bg-error-container/35 hover:text-error text-on-surface font-label-sm text-xs font-semibold shrink-0 transition-colors disabled:opacity-50"
+                  >
+                    Leave
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Account & Data Management */}
       <div className="p-3 sm:p-space-md rounded-2xl bg-surface-container-low shadow-sm flex flex-col gap-3">
         <h2 className="font-headline-sm text-headline-sm text-on-surface">Account & Data</h2>
@@ -455,6 +639,20 @@ export const SettingsPage: React.FC = () => {
           >
             <span className="material-symbols-outlined text-[18px]">delete_sweep</span>
             <span>Delete all my questions and answers</span>
+          </button>
+        )}
+
+        {currentUser && (
+          <button
+            type="button"
+            onClick={() => {
+              setDeleteGroupError(null);
+              setShowDeleteGroupModal(true);
+            }}
+            className="w-full min-h-[44px] px-4 rounded-full bg-surface-container text-error font-label-md text-label-md font-semibold flex items-center justify-center gap-2 hover:bg-error-container/25"
+          >
+            <span className="material-symbols-outlined text-[18px]">delete_sweep</span>
+            <span>Delete all my group posts and comments</span>
           </button>
         )}
 
@@ -605,6 +803,86 @@ export const SettingsPage: React.FC = () => {
                   </span>
                 )}
                 <span>{deletingAskData ? 'Deleting...' : 'Delete'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Leave Group Confirmation Modal */}
+      <GroupLeaveModal
+        group={leaveGroupTarget}
+        busy={leavingGroupBusy}
+        onCancel={() => setLeaveGroupTarget(null)}
+        onConfirm={handleConfirmLeaveGroup}
+      />
+
+      {/* Delete All Group Posts & Comments Confirmation Modal */}
+      {showDeleteGroupModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => {
+            if (!deletingGroupData) {
+              setShowDeleteGroupModal(false);
+              setDeleteGroupError(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Delete all my group posts and comments"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl bg-surface-container p-6 shadow-2xl flex flex-col gap-4 text-center border border-outline-variant/30"
+          >
+            <div className="w-14 h-14 rounded-full bg-error-container text-on-error-container flex items-center justify-center mx-auto">
+              <span className="material-symbols-outlined text-[28px]">warning</span>
+            </div>
+            <div>
+              <h3 className="font-headline-sm text-headline-sm text-on-surface">
+                Delete all my group posts and comments?
+              </h3>
+              <p className="font-body-sm text-body-sm text-on-surface-variant mt-1">
+                This will permanently delete all your posts, comments, and photos shared in Interest groups. This cannot be undone.
+              </p>
+            </div>
+            {deleteGroupError && (
+              <div className="p-3 rounded-xl bg-error-container/30 border border-error/35 text-xs text-on-error-container flex items-center justify-between gap-2 text-left">
+                <span>{deleteGroupError}</span>
+                <button
+                  type="button"
+                  disabled={deletingGroupData}
+                  onClick={handleDeleteAllGroupData}
+                  className="px-2.5 py-1 rounded-full bg-surface text-primary font-semibold border border-outline-variant/40 shrink-0"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={deletingGroupData}
+                onClick={() => {
+                  setShowDeleteGroupModal(false);
+                  setDeleteGroupError(null);
+                }}
+                className="flex-1 h-11 rounded-full bg-surface-container-high text-on-surface font-label-md text-label-md font-semibold disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingGroupData}
+                onClick={handleDeleteAllGroupData}
+                className="flex-1 h-11 rounded-full bg-error text-on-error font-label-md text-label-md font-bold disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
+              >
+                {deletingGroupData && (
+                  <span className="material-symbols-outlined text-[18px] animate-spin">
+                    progress_activity
+                  </span>
+                )}
+                <span>{deletingGroupData ? 'Deleting...' : 'Delete'}</span>
               </button>
             </div>
           </div>
