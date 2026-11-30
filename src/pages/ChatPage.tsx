@@ -74,6 +74,7 @@ export const ChatPage: React.FC = () => {
   const [earlierError, setEarlierError] = useState<string | null>(null);
 
   const [draft, setDraft] = useState('');
+  const [sendingNew, setSendingNew] = useState(false);
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const [confirmBlockOpen, setConfirmBlockOpen] = useState(false);
   const [blockBusy, setBlockBusy] = useState(false);
@@ -96,6 +97,7 @@ export const ChatPage: React.FC = () => {
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const initialScrolledRef = useRef(false);
+  const inFlightTempIdsRef = useRef<Set<string>>(new Set());
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -308,13 +310,28 @@ export const ChatPage: React.FC = () => {
     return relationship.iFollow && relationship.followsMe && !relationship.isBlocked;
   }, [relationship]);
 
+  const otherParticipantId = useMemo(() => {
+    if (conversation?.otherUserId) return conversation.otherUserId;
+    if (!currentUser) return '';
+    return messages.find((m) => m.senderId && m.senderId !== currentUser.id)?.senderId || '';
+  }, [conversation?.otherUserId, messages, currentUser?.id]);
+
   const sendOptimisticMessage = async (text: string, retryTempId?: string) => {
     if (!currentUser || !decodedConvId || !canMessage) return;
     const clean = text.trim();
     if (!clean || clean.length > 1000) return;
 
+    if (retryTempId) {
+      if (inFlightTempIdsRef.current.has(retryTempId)) return;
+      const existing = messages.find((m) => m.id === retryTempId);
+      if (existing?.localStatus === 'sending') return;
+    } else if (sendingNew) {
+      return;
+    }
+
     const tempId = retryTempId || `temp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const nowIso = new Date().toISOString();
+    inFlightTempIdsRef.current.add(tempId);
 
     if (retryTempId) {
       setMessages((prev) =>
@@ -323,6 +340,7 @@ export const ChatPage: React.FC = () => {
         )
       );
     } else {
+      setSendingNew(true);
       const optimistic: ChatMessage = {
         id: tempId,
         conversationId: decodedConvId,
@@ -333,18 +351,24 @@ export const ChatPage: React.FC = () => {
         localStatus: 'sending',
       };
       setMessages((prev) => [...prev, optimistic]);
-      setDraft('');
-      if (textareaRef.current) {
-        textareaRef.current.style.height = 'auto';
-      }
       scrollToBottom('smooth');
     }
 
     try {
       const saved = await sendChatMessage({
         conversationId: decodedConvId,
-        senderId: currentUser.id,
+        otherUserId: otherParticipantId || undefined,
         body: clean,
+      });
+
+      setDraft((curr) => {
+        if (curr.trim() === clean) {
+          if (textareaRef.current) {
+            textareaRef.current.style.height = 'auto';
+          }
+          return '';
+        }
+        return curr;
       });
 
       setMessages((prev) => {
@@ -354,7 +378,12 @@ export const ChatPage: React.FC = () => {
         }
         return prev.map((m) => (m.id === tempId ? saved : m));
       });
+
+      if (saved.conversationId && saved.conversationId !== decodedConvId) {
+        navigate(`/messages/${encodeURIComponent(saved.conversationId)}`, { replace: true });
+      }
     } catch (err: any) {
+      console.error('Failed to send chat message:', err);
       setMessages((prev) =>
         prev.map((m) =>
           m.id === tempId
@@ -366,11 +395,16 @@ export const ChatPage: React.FC = () => {
             : m
         )
       );
+    } finally {
+      inFlightTempIdsRef.current.delete(tempId);
+      if (!retryTempId) {
+        setSendingNew(false);
+      }
     }
   };
 
   const handleSendClick = () => {
-    if (!draft.trim() || draft.length > 1000 || !canMessage) return;
+    if (sendingNew || !draft.trim() || draft.length > 1000 || !canMessage) return;
     sendOptimisticMessage(draft);
   };
 
@@ -774,13 +808,29 @@ export const ChatPage: React.FC = () => {
                       </div>
 
                       {msg.localStatus === 'failed' && (
-                        <button
-                          type="button"
-                          onClick={() => sendOptimisticMessage(msg.body, msg.id)}
-                          className="mt-0.5 px-2 py-0.5 rounded-full bg-error-container/30 text-error text-[11px] font-semibold hover:bg-error-container/50 transition-colors"
+                        <div
+                          className={`mt-0.5 flex flex-col gap-0.5 ${
+                            isMine ? 'items-end' : 'items-start'
+                          }`}
                         >
-                          Not sent. Tap to retry
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => sendOptimisticMessage(msg.body, msg.id)}
+                            className="px-2 py-0.5 rounded-full bg-error-container/30 text-error text-[11px] font-semibold hover:bg-error-container/50 transition-colors"
+                          >
+                            Not sent. Tap to retry
+                          </button>
+                          {msg.localError && (
+                            <p
+                              role="alert"
+                              className={`text-[11px] text-error px-1 max-w-[260px] break-words ${
+                                isMine ? 'text-right' : 'text-left'
+                              }`}
+                            >
+                              {msg.localError}
+                            </p>
+                          )}
+                        </div>
                       )}
                     </div>
                   </React.Fragment>
@@ -834,7 +884,7 @@ export const ChatPage: React.FC = () => {
               <button
                 type="button"
                 onClick={handleSendClick}
-                disabled={loading || Boolean(error) || !draft.trim() || draft.length > 1000}
+                disabled={sendingNew || loading || Boolean(error) || !draft.trim() || draft.length > 1000}
                 aria-label="Send message"
                 className="h-[42px] px-4 rounded-full bg-primary text-on-primary font-label-md text-xs font-semibold flex items-center justify-center gap-1 shadow-sm hover:opacity-95 active:scale-95 transition-all disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
               >

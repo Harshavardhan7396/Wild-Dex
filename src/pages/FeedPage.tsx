@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { FindPeopleBox } from '../components/common/FindPeopleBox';
 import { Avatar } from '../components/common/Avatar';
-import { CollectionItem, getSupabaseUserCollection } from '../services/supabaseCollectionService';
+import { CommunityPostComposerModal } from '../components/community/CommunityPostComposerModal';
 import {
   AlbumInviteResult,
   SharedAlbumSummary,
@@ -15,14 +15,12 @@ import {
 } from '../services/sharedAlbumService';
 import {
   COMMUNITY_PAGE_SIZE,
+  COMMUNITY_POST_CREATED_EVENT,
   CommunityPost,
   CommunityTab,
   PostComment,
-  PostVisibility,
   StoryCircle,
   addPostComment,
-  containsExactCoordinates,
-  createCommunityPost,
   deleteCommunityPost,
   deletePostComment,
   fetchCommunityPosts,
@@ -97,21 +95,6 @@ export const FeedPage: React.FC = () => {
 
   // Log Scan composer state
   const [composerOpen, setComposerOpen] = useState(false);
-  const [composerMode, setComposerMode] = useState<'collection' | 'upload'>('collection');
-  const [collectionItems, setCollectionItems] = useState<CollectionItem[]>([]);
-  const [collectionLoading, setCollectionLoading] = useState(false);
-  const [collectionError, setCollectionError] = useState<string | null>(null);
-  const [selectedCollectionId, setSelectedCollectionId] = useState<string>('');
-  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
-  const [uploadedPreviewUrl, setUploadedPreviewUrl] = useState<string>('');
-  const [speciesNameInput, setSpeciesNameInput] = useState('');
-  const [scientificNameInput, setScientificNameInput] = useState('');
-  const [captionInput, setCaptionInput] = useState('');
-  const [placeLabelInput, setPlaceLabelInput] = useState('');
-  const [visibilityInput, setVisibilityInput] = useState<PostVisibility>('public');
-  const [composerSubmitting, setComposerSubmitting] = useState(false);
-  const [composerError, setComposerError] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Invite & Joining Code state
   const [invitePanelOpen, setInvitePanelOpen] = useState(false);
@@ -139,9 +122,8 @@ export const FeedPage: React.FC = () => {
   useEffect(() => {
     return () => {
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-      if (uploadedPreviewUrl) URL.revokeObjectURL(uploadedPreviewUrl);
     };
-  }, [uploadedPreviewUrl]);
+  }, []);
 
   const hasSavedHomeLocation = Boolean(
     userProfile?.locationConsent &&
@@ -479,149 +461,16 @@ export const FeedPage: React.FC = () => {
     if (!copied) showToast(`Share this link: ${shareUrl}`);
   };
 
-  // Composer: open & load user's collection items
-  const openComposer = async () => {
+  const openComposer = () => {
     if (!currentUser) {
       setAuthModalOpen(true);
       return;
     }
-
     setComposerOpen(true);
-    setComposerError(null);
-    setCaptionInput('');
-    setVisibilityInput('public');
-    setPlaceLabelInput((prev) => prev || areaLabel || '');
-
-    setCollectionLoading(true);
-    setCollectionError(null);
-    try {
-      const items = await getSupabaseUserCollection(currentUser.id);
-      setCollectionItems(items);
-      if (items.length > 0) {
-        setComposerMode('collection');
-        setSelectedCollectionId(items[0].id);
-        setSpeciesNameInput(items[0].commonName);
-        setScientificNameInput(items[0].scientificName);
-      } else {
-        setComposerMode('upload');
-        setSelectedCollectionId('');
-        setSpeciesNameInput('');
-        setScientificNameInput('');
-      }
-    } catch (err: any) {
-      console.error('Could not load collection items for composer:', err);
-      setCollectionError(err?.message || 'Could not load your collection items.');
-      setComposerMode('upload');
-    } finally {
-      setCollectionLoading(false);
-    }
   };
 
-  const closeComposer = () => {
-    if (composerSubmitting) return;
-    setComposerOpen(false);
-    setComposerError(null);
-    setUploadedFile(null);
-    if (uploadedPreviewUrl) {
-      URL.revokeObjectURL(uploadedPreviewUrl);
-      setUploadedPreviewUrl('');
-    }
-  };
-
-  const selectedCollectionItem = useMemo(
-    () => collectionItems.find((item) => item.id === selectedCollectionId) || null,
-    [collectionItems, selectedCollectionId]
-  );
-
-  const handleSelectCollectionItem = (item: CollectionItem) => {
-    setSelectedCollectionId(item.id);
-    setSpeciesNameInput(item.commonName);
-    setScientificNameInput(item.scientificName);
-    setComposerError(null);
-  };
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      setComposerError('Please choose an image file (JPG, PNG, or WebP).');
-      return;
-    }
-    if (uploadedPreviewUrl) URL.revokeObjectURL(uploadedPreviewUrl);
-    setUploadedFile(file);
-    setUploadedPreviewUrl(URL.createObjectURL(file));
-    setComposerError(null);
-  };
-
-  const handlePublishPost = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!currentUser) {
-      setAuthModalOpen(true);
-      return;
-    }
-
-    setComposerError(null);
-
-    const photoSource: File | string | null =
-      composerMode === 'collection'
-        ? selectedCollectionItem?.photoUrl || null
-        : uploadedFile;
-
-    if (!photoSource) {
-      setComposerError(
-        composerMode === 'collection'
-          ? 'Please pick one of your collection items or upload a photo.'
-          : 'Please upload a photo to share.'
-      );
-      return;
-    }
-
-    if (!speciesNameInput.trim()) {
-      setComposerError('Please enter the species or animal name.');
-      return;
-    }
-
-    if (!captionInput.trim()) {
-      setComposerError('Please add a short caption about what you spotted.');
-      return;
-    }
-
-    if (captionInput.trim().length > 500) {
-      setComposerError('Caption must be 500 characters or fewer.');
-      return;
-    }
-
-    if (containsExactCoordinates(placeLabelInput)) {
-      setComposerError(
-        'Please use a general place name (like a city or park) instead of exact coordinates.'
-      );
-      return;
-    }
-
-    setComposerSubmitting(true);
-    try {
-      const createdPost = await createCommunityPost({
-        userId: currentUser.id,
-        collectionItemId: composerMode === 'collection' ? selectedCollectionItem?.id || null : null,
-        speciesName: speciesNameInput.trim(),
-        scientificName: scientificNameInput.trim(),
-        caption: captionInput.trim(),
-        placeLabel: placeLabelInput.trim(),
-        photoSource,
-        visibility: visibilityInput,
-      });
-
-      setComposerOpen(false);
-      setUploadedFile(null);
-      if (uploadedPreviewUrl) {
-        URL.revokeObjectURL(uploadedPreviewUrl);
-        setUploadedPreviewUrl('');
-      }
-      setCaptionInput('');
-      setSpeciesNameInput('');
-      setScientificNameInput('');
-
-      // Prepend if compatible with current tab, or switch to Everyone/My Circle appropriately
+  const handleCreatedPost = useCallback(
+    (createdPost: CommunityPost) => {
       const matchesNearby =
         activeTab === 'nearby' &&
         createdPost.visibility === 'public' &&
@@ -634,19 +483,27 @@ export const FeedPage: React.FC = () => {
         (activeTab === 'everyone' && createdPost.visibility === 'public') ||
         matchesNearby
       ) {
-        setPosts((prev) => [createdPost, ...prev]);
+        setPosts((prev) =>
+          prev.some((p) => p.id === createdPost.id) ? prev : [createdPost, ...prev]
+        );
       } else {
         setActiveTab(createdPost.visibility === 'followers' ? 'circle' : 'everyone');
       }
+    },
+    [activeTab, areaTokens]
+  );
 
-      showToast('Discovery shared with the community!');
-    } catch (err: any) {
-      console.error('Publish post error:', err);
-      setComposerError(err?.message || 'Could not publish your post. Please try again.');
-    } finally {
-      setComposerSubmitting(false);
-    }
-  };
+  useEffect(() => {
+    const onExternalPostCreated = (evt: Event) => {
+      const created = (evt as CustomEvent<CommunityPost | undefined>).detail;
+      if (!created?.id) return;
+      handleCreatedPost(created);
+    };
+    window.addEventListener(COMMUNITY_POST_CREATED_EVENT, onExternalPostCreated);
+    return () => {
+      window.removeEventListener(COMMUNITY_POST_CREATED_EVENT, onExternalPostCreated);
+    };
+  }, [handleCreatedPost]);
 
   // Like toggle
   const handleToggleLike = async (post: CommunityPost) => {
@@ -1723,268 +1580,17 @@ export const FeedPage: React.FC = () => {
         )}
       </section>
 
-      {/* Log Scan Composer Modal */}
-      {composerOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Log Scan to Community"
-        >
-          <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-surface p-4 sm:p-6 shadow-2xl border border-outline-variant/25 flex flex-col gap-4">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-headline-sm text-headline-sm text-primary font-bold">
-                Share a Discovery
-              </h2>
-              <button
-                type="button"
-                onClick={closeComposer}
-                aria-label="Close composer"
-                className="w-8 h-8 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container"
-              >
-                <span className="material-symbols-outlined text-[20px]">close</span>
-              </button>
-            </div>
-
-            {/* Source Mode Switch */}
-            <div className="flex bg-surface-container-low p-1 rounded-full gap-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setComposerMode('collection');
-                  if (selectedCollectionItem) {
-                    setSpeciesNameInput(selectedCollectionItem.commonName);
-                    setScientificNameInput(selectedCollectionItem.scientificName);
-                  }
-                }}
-                className={`flex-1 py-1.5 px-3 rounded-full font-label-md text-label-md transition-all ${
-                  composerMode === 'collection'
-                    ? 'bg-surface-container-lowest text-primary font-bold shadow-sm'
-                    : 'text-on-surface-variant'
-                }`}
-              >
-                From My Collection
-              </button>
-              <button
-                type="button"
-                onClick={() => setComposerMode('upload')}
-                className={`flex-1 py-1.5 px-3 rounded-full font-label-md text-label-md transition-all ${
-                  composerMode === 'upload'
-                    ? 'bg-surface-container-lowest text-primary font-bold shadow-sm'
-                    : 'text-on-surface-variant'
-                }`}
-              >
-                Upload Photo
-              </button>
-            </div>
-
-            <form onSubmit={handlePublishPost} className="flex flex-col gap-3.5">
-              {composerMode === 'collection' ? (
-                <div className="flex flex-col gap-2">
-                  <label className="font-label-md text-label-md text-on-surface font-semibold">
-                    Pick a saved discovery
-                  </label>
-                  {collectionLoading ? (
-                    <p className="font-body-sm text-body-sm text-on-surface-variant">
-                      Loading your collection...
-                    </p>
-                  ) : collectionError ? (
-                    <p className="font-body-sm text-body-sm text-error">{collectionError}</p>
-                  ) : collectionItems.length === 0 ? (
-                    <div className="p-3 rounded-xl bg-surface-container text-body-sm text-on-surface-variant flex items-center justify-between gap-2">
-                      <span>No saved items in your collection yet.</span>
-                      <button
-                        type="button"
-                        onClick={() => setComposerMode('upload')}
-                        className="text-primary font-semibold shrink-0"
-                      >
-                        Upload photo instead
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-48 overflow-y-auto pr-1">
-                      {collectionItems.map((item) => {
-                        const isSelected = item.id === selectedCollectionId;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => handleSelectCollectionItem(item)}
-                            className={`text-left rounded-xl overflow-hidden border transition-all ${
-                              isSelected
-                                ? 'border-primary ring-2 ring-primary/40 bg-primary-container/20'
-                                : 'border-outline-variant/25 bg-surface-container-low hover:border-primary/50'
-                            }`}
-                          >
-                            <div className="aspect-[4/3] w-full bg-surface-container overflow-hidden">
-                              <img
-                                src={item.photoUrl}
-                                alt={item.commonName}
-                                className="w-full h-full object-cover"
-                              />
-                            </div>
-                            <p className="px-2 py-1.5 font-label-sm text-[11px] font-semibold text-on-surface truncate">
-                              {item.commonName}
-                            </p>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="flex flex-col gap-2">
-                  <label className="font-label-md text-label-md text-on-surface font-semibold">
-                    Photo (resized to 1280px max)
-                  </label>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={handleFileChange}
-                    className="hidden"
-                  />
-                  {uploadedPreviewUrl ? (
-                    <div className="relative w-full aspect-[4/3] rounded-xl overflow-hidden bg-surface-container">
-                      <img
-                        src={uploadedPreviewUrl}
-                        alt="Preview"
-                        className="w-full h-full object-cover"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="absolute bottom-2 right-2 px-3 py-1.5 rounded-full bg-surface/90 text-on-surface font-label-sm font-semibold shadow-sm"
-                      >
-                        Change Photo
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="w-full py-8 rounded-xl border-2 border-dashed border-outline-variant hover:border-primary bg-surface-container-low flex flex-col items-center gap-1.5 text-on-surface-variant hover:text-primary transition-colors"
-                    >
-                      <span className="material-symbols-outlined text-[28px]">add_photo_alternate</span>
-                      <span className="font-label-md text-label-md font-semibold">
-                        Choose a photo from device
-                      </span>
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {/* Species Name */}
-              <div className="flex flex-col gap-1">
-                <label className="font-label-md text-label-md text-on-surface font-semibold">
-                  Species or animal name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={speciesNameInput}
-                  onChange={(e) => setSpeciesNameInput(e.target.value)}
-                  placeholder="e.g. Red Fox, Monarch Butterfly, Coast Redwood"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-on-surface border border-outline-variant/30 font-body-md text-body-md focus:outline-none focus:border-primary"
-                />
-              </div>
-
-              {/* Caption */}
-              <div className="flex flex-col gap-1">
-                <div className="flex items-center justify-between">
-                  <label className="font-label-md text-label-md text-on-surface font-semibold">
-                    Caption
-                  </label>
-                  <span className="font-label-sm text-label-sm text-on-surface-variant">
-                    {captionInput.length}/500
-                  </span>
-                </div>
-                <textarea
-                  rows={3}
-                  maxLength={500}
-                  required
-                  value={captionInput}
-                  onChange={(e) => setCaptionInput(e.target.value)}
-                  placeholder="What did you notice?"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-on-surface border border-outline-variant/30 font-body-md text-body-md focus:outline-none focus:border-primary resize-none"
-                />
-              </div>
-
-              {/* General Place Name */}
-              <div className="flex flex-col gap-1">
-                <label className="font-label-md text-label-md text-on-surface font-semibold">
-                  General place name
-                </label>
-                <input
-                  type="text"
-                  value={placeLabelInput}
-                  onChange={(e) => setPlaceLabelInput(e.target.value)}
-                  placeholder="e.g. Portland, OR or Local River Trail"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low text-on-surface border border-outline-variant/30 font-body-md text-body-md focus:outline-none focus:border-primary"
-                />
-                <span className="font-label-sm text-[11px] text-on-surface-variant">
-                  Use a city, park, or general area — never exact coordinates.
-                </span>
-              </div>
-
-              {/* Visibility */}
-              <div className="flex flex-col gap-1">
-                <label className="font-label-md text-label-md text-on-surface font-semibold">
-                  Who can see this?
-                </label>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setVisibilityInput('public')}
-                    className={`flex-1 py-2 px-3 rounded-xl border font-label-md text-label-md font-semibold transition-all ${
-                      visibilityInput === 'public'
-                        ? 'border-primary bg-primary-container/30 text-primary'
-                        : 'border-outline-variant/30 bg-surface-container-low text-on-surface-variant'
-                    }`}
-                  >
-                    Public
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setVisibilityInput('followers')}
-                    className={`flex-1 py-2 px-3 rounded-xl border font-label-md text-label-md font-semibold transition-all ${
-                      visibilityInput === 'followers'
-                        ? 'border-primary bg-primary-container/30 text-primary'
-                        : 'border-outline-variant/30 bg-surface-container-low text-on-surface-variant'
-                    }`}
-                  >
-                    Followers only
-                  </button>
-                </div>
-              </div>
-
-              {composerError && (
-                <div className="p-3 rounded-xl bg-error-container/30 border border-error/30 text-error font-body-sm text-body-sm">
-                  {composerError}
-                </div>
-              )}
-
-              <div className="flex items-center justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={closeComposer}
-                  disabled={composerSubmitting}
-                  className="px-4 py-2 rounded-full bg-surface-container text-on-surface font-label-md font-semibold"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={composerSubmitting}
-                  className="px-5 py-2 rounded-full bg-primary text-on-primary font-label-md font-semibold shadow-sm disabled:opacity-60"
-                >
-                  {composerSubmitting ? 'Sharing...' : 'Share Post'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {/* Shared New Post Composer Modal */}
+      <CommunityPostComposerModal
+        open={composerOpen}
+        defaultPlaceLabel={areaLabel}
+        onClose={() => setComposerOpen(false)}
+        onPosted={(createdPost) => {
+          setComposerOpen(false);
+          handleCreatedPost(createdPost);
+          showToast('Discovery shared with the community!');
+        }}
+      />
 
       {/* Report Modal */}
       {reportTargetPost && (

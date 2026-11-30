@@ -9,6 +9,7 @@ import {
 } from '../../services/askService';
 import { containsExactCoordinates } from '../../services/communityService';
 import { AskSafetyNotice } from './AskSafetyNotice';
+import { useMobileKeyboardViewport } from '../../hooks/useMobileKeyboardViewport';
 
 export interface AskQuestionPrefill {
   photoSourceUrl?: string;
@@ -46,6 +47,8 @@ export const AskQuestionFormModal: React.FC<AskQuestionFormModalProps> = ({
   const [placeLabel, setPlaceLabel] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { isMobile, viewportHeight, viewportOffsetTop, handleFocusScrollIntoView } =
+    useMobileKeyboardViewport(isOpen);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -123,8 +126,8 @@ export const AskQuestionFormModal: React.FC<AskQuestionFormModalProps> = ({
     navigate('/scan');
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     if (submitting) return;
     setError(null);
 
@@ -187,6 +190,14 @@ export const AskQuestionFormModal: React.FC<AskQuestionFormModalProps> = ({
     }
   };
 
+  const mobileSheetStyle: React.CSSProperties | undefined =
+    isMobile && viewportHeight
+      ? {
+          maxHeight: `${viewportHeight}px`,
+          marginTop: `${viewportOffsetTop}px`,
+        }
+      : undefined;
+
   return (
     <div
       className="fixed inset-0 z-[75] bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
@@ -199,7 +210,8 @@ export const AskQuestionFormModal: React.FC<AskQuestionFormModalProps> = ({
         aria-modal="true"
         aria-label={isEditing ? 'Edit question' : 'Ask a question'}
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-lg max-h-[92vh] bg-surface rounded-t-3xl sm:rounded-3xl border border-outline-variant/30 shadow-2xl flex flex-col overflow-hidden"
+        style={mobileSheetStyle}
+        className="w-full sm:max-w-lg max-h-[100dvh] sm:max-h-[92dvh] bg-surface rounded-t-3xl sm:rounded-3xl border border-outline-variant/30 shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Header */}
         <div className="px-4 sm:px-5 py-3.5 border-b border-outline-variant/25 flex items-center justify-between gap-3 shrink-0">
@@ -220,7 +232,11 @@ export const AskQuestionFormModal: React.FC<AskQuestionFormModalProps> = ({
         </div>
 
         {/* Scrollable Form Body */}
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-4">
+        <form
+          onSubmit={handleSubmit}
+          onFocusCapture={handleFocusScrollIntoView}
+          className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 pt-4 pb-8 space-y-4"
+        >
           {!isEditing && !prefill && (
             <div className="p-3 rounded-2xl bg-surface-container-low border border-outline-variant/25 flex items-center justify-between gap-2.5 flex-wrap">
               <div className="min-w-0 flex-1">
@@ -401,18 +417,24 @@ export const AskQuestionFormModal: React.FC<AskQuestionFormModalProps> = ({
               onChange={(e) => setPlaceLabel(e.target.value)}
               maxLength={120}
               placeholder="e.g., Seattle, WA or city park"
-              className="w-full px-3.5 py-2.5 min-h-[44px] rounded-xl bg-surface-container-lowest border border-outline-variant/50 text-sm text-on-surface placeholder:text-on-surface-variant/60 focus:outline-none focus:ring-2 focus:ring-primary"
+              className="w-full px-3.5 py-2.5 min-h-[44px] rounded-xl bg-surface-container-lowest border border-outline-variant/50 text-base sm:text-sm text-on-surface placeholder:text-on-surface-variant/60 focus:outline-none focus:ring-2 focus:ring-primary"
             />
             <p className="font-body-sm text-[11px] text-on-surface-variant">
               Use a general area only — never post exact coordinates.
             </p>
           </div>
+        </form>
 
+        {/* Sticky Footer Actions */}
+        <div
+          className="px-4 sm:px-5 pt-3 border-t border-outline-variant/25 bg-surface-container-low/80 shrink-0 space-y-2.5"
+          style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 12px)' }}
+        >
           {/* Error Banner */}
           {error && (
             <div
               role="alert"
-              className="p-3 rounded-xl bg-error-container/30 border border-error/30 text-xs text-on-error-container font-medium flex items-start gap-2"
+              className="p-2.5 rounded-xl bg-error-container/30 border border-error/30 text-xs text-on-error-container font-medium flex items-start gap-2"
             >
               <span className="material-symbols-outlined text-[18px] text-error shrink-0" aria-hidden="true">
                 error_outline
@@ -421,8 +443,7 @@ export const AskQuestionFormModal: React.FC<AskQuestionFormModalProps> = ({
             </div>
           )}
 
-          {/* Actions */}
-          <div className="pt-2 pb-safe flex items-center justify-end gap-2">
+          <div className="flex items-center justify-end gap-2">
             <button
               type="button"
               disabled={submitting}
@@ -432,8 +453,9 @@ export const AskQuestionFormModal: React.FC<AskQuestionFormModalProps> = ({
               Cancel
             </button>
             <button
-              type="submit"
+              type="button"
               disabled={submitting}
+              onClick={() => handleSubmit()}
               className="px-5 py-2.5 min-h-[44px] rounded-full bg-primary text-on-primary font-label-md text-sm font-semibold shadow-sm hover:opacity-95 disabled:opacity-60 inline-flex items-center gap-1.5"
             >
               {submitting && (
@@ -452,7 +474,7 @@ export const AskQuestionFormModal: React.FC<AskQuestionFormModalProps> = ({
               </span>
             </button>
           </div>
-        </form>
+        </div>
       </div>
     </div>
   );

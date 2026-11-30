@@ -614,9 +614,9 @@ export const SettingsPage: React.FC = () => {
 
         <button
           onClick={() => showToast('Exporting saved items to JSON file...')}
-          className="w-full h-11 rounded-full bg-surface-container-high text-on-surface font-label-md text-label-md font-semibold flex items-center justify-center gap-2 hover:bg-surface-container-highest"
+          className="w-full min-h-[44px] py-2 px-4 rounded-full bg-surface-container-high text-on-surface font-label-md text-label-md font-semibold flex items-center justify-center gap-2 hover:bg-surface-container-highest text-center"
         >
-          <span className="material-symbols-outlined text-[18px]">download</span>
+          <span className="material-symbols-outlined text-[18px] shrink-0">download</span>
           <span>Export Saved Items (JSON)</span>
         </button>
 
@@ -699,9 +699,9 @@ export const SettingsPage: React.FC = () => {
 
         <button
           onClick={() => setShowDeleteModal(true)}
-          className="w-full h-11 rounded-full bg-error-container text-on-error-container font-label-md text-label-md font-bold flex items-center justify-center gap-2 mt-2"
+          className="w-full min-h-[44px] py-2 px-4 rounded-full bg-error-container text-on-error-container font-label-md text-label-md font-bold flex items-center justify-center gap-2 mt-2 text-center"
         >
-          <span className="material-symbols-outlined text-[18px]">delete_forever</span>
+          <span className="material-symbols-outlined text-[18px] shrink-0">delete_forever</span>
           <span>Delete Account & Saved Items</span>
         </button>
       </div>
@@ -709,7 +709,7 @@ export const SettingsPage: React.FC = () => {
       {/* Delete All Care Data Confirmation Modal */}
       {showDeleteCareModal && (
         <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[75] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={() => {
             if (!deletingCareData) {
               setShowDeleteCareModal(false);
@@ -722,7 +722,7 @@ export const SettingsPage: React.FC = () => {
             aria-modal="true"
             aria-label="Delete all my care data"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl bg-surface-container p-6 shadow-2xl flex flex-col gap-4 text-center border border-outline-variant/30"
+            className="w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-3xl bg-surface-container p-6 shadow-2xl flex flex-col gap-4 text-center border border-outline-variant/30 pb-safe"
           >
             <div className="w-14 h-14 rounded-full bg-error-container text-on-error-container flex items-center justify-center mx-auto">
               <span className="material-symbols-outlined text-[28px]">warning</span>
@@ -781,7 +781,7 @@ export const SettingsPage: React.FC = () => {
       {/* Delete All Questions and Answers Confirmation Modal */}
       {showDeleteAskModal && (
         <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[75] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={() => {
             if (!deletingAskData) {
               setShowDeleteAskModal(false);
@@ -794,7 +794,7 @@ export const SettingsPage: React.FC = () => {
             aria-modal="true"
             aria-label="Delete all my questions and answers"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl bg-surface-container p-6 shadow-2xl flex flex-col gap-4 text-center border border-outline-variant/30"
+            className="w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-3xl bg-surface-container p-6 shadow-2xl flex flex-col gap-4 text-center border border-outline-variant/30 pb-safe"
           >
             <div className="w-14 h-14 rounded-full bg-error-container text-on-error-container flex items-center justify-center mx-auto">
               <span className="material-symbols-outlined text-[28px]">warning</span>
@@ -861,7 +861,7 @@ export const SettingsPage: React.FC = () => {
       {/* Delete All Group Posts & Comments Confirmation Modal */}
       {showDeleteGroupModal && (
         <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[75] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={() => {
             if (!deletingGroupData) {
               setShowDeleteGroupModal(false);
@@ -874,7 +874,7 @@ export const SettingsPage: React.FC = () => {
             aria-modal="true"
             aria-label="Delete all my group posts and comments"
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl bg-surface-container p-6 shadow-2xl flex flex-col gap-4 text-center border border-outline-variant/30"
+            className="w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-3xl bg-surface-container p-6 shadow-2xl flex flex-col gap-4 text-center border border-outline-variant/30 pb-safe"
           >
             <div className="w-14 h-14 rounded-full bg-error-container text-on-error-container flex items-center justify-center mx-auto">
               <span className="material-symbols-outlined text-[28px]">warning</span>
@@ -933,7 +933,7 @@ export const SettingsPage: React.FC = () => {
       {/* Private Account Confirmation Modal */}
       {confirmPrivacyTarget && (
         <div
-          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[75] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={() => {
             if (!savingPublicProfile) setConfirmPrivacyTarget(null);
           }}
@@ -947,7 +947,7 @@ export const SettingsPage: React.FC = () => {
                 : 'Switch to public account'
             }
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl bg-surface-container p-6 shadow-2xl flex flex-col gap-4 text-center border border-outline-variant/30"
+            className="w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-3xl bg-surface-container p-6 shadow-2xl flex flex-col gap-4 text-center border border-outline-variant/30 pb-safe"
           >
             <div className="w-14 h-14 rounded-full bg-primary/15 text-primary flex items-center justify-center mx-auto">
               <span className="material-symbols-outlined text-[28px]">
@@ -1023,8 +1023,8 @@ export const SettingsPage: React.FC = () => {
 
       {/* Delete Confirmation Modal */}
       {showDeleteModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-sm rounded-3xl bg-surface-container p-6 shadow-2xl flex flex-col gap-4 text-center">
+        <div className="fixed inset-0 z-[75] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-3xl bg-surface-container p-6 shadow-2xl flex flex-col gap-4 text-center pb-safe">
             <div className="w-14 h-14 rounded-full bg-error-container text-on-error-container flex items-center justify-center mx-auto">
               <span className="material-symbols-outlined text-[28px]">warning</span>
             </div>

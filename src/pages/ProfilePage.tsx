@@ -23,6 +23,11 @@ import { ProfileHeaderCard } from '../components/profile/ProfileHeaderCard';
 import { PostsPhotoGrid } from '../components/profile/PostsPhotoGrid';
 import { EditProfileModal } from '../components/profile/EditProfileModal';
 import { CreateAlbumModal } from '../components/collection/CreateAlbumModal';
+import { CommunityPostComposerModal } from '../components/community/CommunityPostComposerModal';
+import {
+  COMMUNITY_POST_CREATED_EVENT,
+  CommunityPost,
+} from '../services/communityService';
 import {
   AskQuestion,
   ProfileAskAnswer,
@@ -42,7 +47,7 @@ import {
 type ProfileTab = 'posts' | 'collection' | 'questions' | 'answers' | 'badges' | 'taxonomy';
 
 export const ProfilePage: React.FC = () => {
-  const { currentUser, userProfile, logout, applyLocalProfileUpdate } = useAuth();
+  const { currentUser, userProfile, logout, applyLocalProfileUpdate, setAuthModalOpen } = useAuth();
   const [activeTab, setActiveTab] = useState<ProfileTab>('posts');
   const [userSpecimens, setUserSpecimens] = useState<FirebaseCollectionItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -54,6 +59,7 @@ export const ProfilePage: React.FC = () => {
   const [highlights, setHighlights] = useState<ProfileHighlightAlbum[]>([]);
   const [createAlbumOpen, setCreateAlbumOpen] = useState(false);
   const [editProfileOpen, setEditProfileOpen] = useState(false);
+  const [newPostOpen, setNewPostOpen] = useState(false);
 
   const [followersCount, setFollowersCount] = useState(0);
   const [followingCount, setFollowingCount] = useState(0);
@@ -170,6 +176,40 @@ export const ProfilePage: React.FC = () => {
       cancelled = true;
     };
   }, [currentUser?.id, loadMyPosts, loadHighlights, loadMyQuestions, loadMyAnswers]);
+
+  const prependCreatedPost = useCallback((created: CommunityPost) => {
+    const mapped: PublicUserPost = {
+      id: created.id,
+      userId: created.userId,
+      speciesName: created.speciesName,
+      scientificName: created.scientificName,
+      caption: created.caption,
+      photoUrl: created.photoUrl,
+      createdAt: created.createdAt,
+    };
+    setMyPosts((prev) => (prev.some((p) => p.id === mapped.id) ? prev : [mapped, ...prev]));
+  }, []);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    const handleExternalPost = (evt: Event) => {
+      const created = (evt as CustomEvent<CommunityPost | undefined>).detail;
+      if (!created?.id || created.userId !== currentUser.id) return;
+      prependCreatedPost(created);
+    };
+    window.addEventListener(COMMUNITY_POST_CREATED_EVENT, handleExternalPost);
+    return () => {
+      window.removeEventListener(COMMUNITY_POST_CREATED_EVENT, handleExternalPost);
+    };
+  }, [currentUser?.id, prependCreatedPost]);
+
+  const handleOpenNewPost = () => {
+    if (!currentUser) {
+      setAuthModalOpen(true);
+      return;
+    }
+    setNewPostOpen(true);
+  };
 
   const handleOpenFollowSheet = (kind: FollowListKind) => {
     setFollowSheetTab(kind);
@@ -350,6 +390,17 @@ export const ProfilePage: React.FC = () => {
           >
             <span className="material-symbols-outlined text-[20px]">person_add</span>
           </Link>
+          {currentUser && (
+            <button
+              type="button"
+              onClick={handleOpenNewPost}
+              aria-label="New post"
+              title="New post"
+              className="w-10 h-10 rounded-full bg-surface-container flex items-center justify-center text-on-surface hover:bg-surface-container-high transition-colors"
+            >
+              <span className="material-symbols-outlined text-[22px]">add</span>
+            </button>
+          )}
           <Link
             to="/settings"
             aria-label="Settings"
@@ -385,6 +436,7 @@ export const ProfilePage: React.FC = () => {
             onFollowingTap={() => handleOpenFollowSheet('following')}
             onEditProfile={() => setEditProfileOpen(true)}
             onShareProfile={handleShareProfile}
+            onCreatePost={handleOpenNewPost}
             joinedGroups={joinedGroups}
             showGroups={true}
             highlights={highlights}
@@ -431,7 +483,8 @@ export const ProfilePage: React.FC = () => {
               loading={postsLoading}
               error={postsError}
               onRetry={() => loadMyPosts(currentUser.id)}
-              emptyText="No community posts yet. Share a find from Community!"
+              isOwnProfile={true}
+              onCreatePost={handleOpenNewPost}
             />
           )}
 
@@ -748,6 +801,17 @@ export const ProfilePage: React.FC = () => {
               showToast(`Created album "${album.name}"`);
             }}
             onError={(msg) => showToast(msg)}
+          />
+
+          {/* Shared New Post Composer Sheet */}
+          <CommunityPostComposerModal
+            open={newPostOpen}
+            onClose={() => setNewPostOpen(false)}
+            onPosted={(createdPost) => {
+              setNewPostOpen(false);
+              prependCreatedPost(createdPost);
+              showToast('Posted');
+            }}
           />
         </>
       )}

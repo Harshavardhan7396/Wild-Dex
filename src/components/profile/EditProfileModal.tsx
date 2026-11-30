@@ -4,6 +4,7 @@ import {
   UpdateMyProfileResult,
   updateMyProfile,
 } from '../../services/publicProfileService';
+import { useMobileKeyboardViewport } from '../../hooks/useMobileKeyboardViewport';
 
 interface EditProfileModalProps {
   open: boolean;
@@ -112,6 +113,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragStateRef = useRef<{
@@ -121,6 +123,9 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
     origX: number;
     origY: number;
   }>({ active: false, startX: 0, startY: 0, origX: 0, origY: 0 });
+
+  const { isMobile, viewportHeight, viewportOffsetTop, handleFocusScrollIntoView } =
+    useMobileKeyboardViewport(open);
 
   // Reset form values whenever modal opens
   useEffect(() => {
@@ -142,6 +147,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
       setCropZoom(1);
       setCropOffset({ x: 0, y: 0 });
       setError(null);
+      setConfirmDiscardOpen(false);
     }
   }, [open, initialUsername, initialDisplayName, initialBio, initialAvatarUrl]);
 
@@ -158,6 +164,27 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
   }, [croppedPreviewUrl, cropSourceUrl]);
 
   if (!open) return null;
+
+  const normalizedInitialBio = (initialBio || '').slice(0, 150);
+  const hasUnsavedChanges =
+    username.trim() !== (initialUsername || '').trim() ||
+    displayName.trim() !== (initialDisplayName || '').trim() ||
+    bio.trim() !== normalizedInitialBio.trim() ||
+    Boolean(croppedBlob) ||
+    removePhoto;
+
+  const handleRequestClose = () => {
+    if (saving || croppingBusy) return;
+    if (cropSourceUrl) {
+      handleCancelCrop();
+      return;
+    }
+    if (hasUnsavedChanges) {
+      setConfirmDiscardOpen(true);
+      return;
+    }
+    onClose();
+  };
 
   const effectivePreviewUrl = removePhoto
     ? ''
@@ -290,9 +317,9 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
     setRemovePhoto(true);
   };
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (saving) return;
+  const handleSave = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (saving || croppingBusy) return;
 
     const cleanUsername = username.trim();
     const cleanDisplayName = displayName.trim();
@@ -354,28 +381,68 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
     };
   })();
 
+  const mobileSheetStyle: React.CSSProperties | undefined =
+    isMobile && viewportHeight
+      ? {
+          height: `${viewportHeight}px`,
+          marginTop: `${viewportOffsetTop}px`,
+        }
+      : undefined;
+
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[75] bg-black/75 backdrop-blur-sm flex items-start md:items-center justify-center p-0 md:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Edit profile"
-      onClick={() => {
-        if (!saving && !croppingBusy) onClose();
-      }}
+      onClick={handleRequestClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-md bg-surface rounded-t-3xl sm:rounded-3xl p-5 sm:p-6 shadow-2xl border border-outline-variant/30 max-h-[90dvh] overflow-y-auto pb-safe"
+        style={mobileSheetStyle}
+        className="w-full h-[100dvh] md:h-auto md:max-w-md bg-surface md:rounded-3xl md:p-6 shadow-2xl md:border md:border-outline-variant/30 md:max-h-[90dvh] flex flex-col md:block overflow-hidden md:overflow-y-auto md:pb-safe"
       >
-        <div className="flex items-center justify-between pb-3 border-b border-outline-variant/20">
+        {/* Mobile Fixed Top Bar (< 768px) */}
+        <div className="flex md:hidden items-center justify-between gap-2 px-3 py-2.5 border-b border-outline-variant/20 bg-surface shrink-0 pt-safe">
+          <button
+            type="button"
+            disabled={saving || croppingBusy}
+            onClick={handleRequestClose}
+            className="min-h-[44px] px-2.5 rounded-full text-sm font-medium text-on-surface-variant hover:bg-surface-container active:scale-95 transition-all disabled:opacity-50"
+          >
+            Cancel
+          </button>
+          <h2 className="font-headline-sm text-base text-on-surface font-bold truncate text-center">
+            {cropSourceUrl ? 'Crop profile photo' : 'Edit profile'}
+          </h2>
+          {cropSourceUrl ? (
+            <div className="w-[64px]" aria-hidden="true" />
+          ) : (
+            <button
+              type="button"
+              disabled={saving || croppingBusy}
+              onClick={() => handleSave()}
+              className="min-h-[44px] px-3 rounded-full text-sm font-bold text-primary hover:bg-primary/10 active:scale-95 transition-all disabled:opacity-60 inline-flex items-center justify-center gap-1"
+            >
+              {saving && (
+                <span className="material-symbols-outlined text-[16px] animate-spin">
+                  progress_activity
+                </span>
+              )}
+              <span>{saving ? 'Saving' : 'Save'}</span>
+            </button>
+          )}
+        </div>
+
+        {/* Desktop Header (>= 768px, unchanged) */}
+        <div className="hidden md:flex items-center justify-between pb-3 border-b border-outline-variant/20">
           <h2 className="font-headline-sm text-headline-sm text-on-surface font-bold">
             {cropSourceUrl ? 'Crop profile photo' : 'Edit profile'}
           </h2>
           <button
             type="button"
             disabled={saving || croppingBusy}
-            onClick={cropSourceUrl ? handleCancelCrop : onClose}
+            onClick={handleRequestClose}
             aria-label="Close"
             className="w-9 h-9 rounded-full bg-surface-container flex items-center justify-center text-on-surface-variant hover:text-on-surface"
           >
@@ -395,7 +462,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
 
         {cropSourceUrl ? (
           /* Square Cropper Sub-View */
-          <div className="pt-4 space-y-4 flex flex-col items-center">
+          <div className="flex-1 overflow-y-auto px-4 py-4 md:px-0 md:pt-4 md:pb-0 space-y-4 flex flex-col items-center">
             <p className="font-body-sm text-xs text-on-surface-variant text-center">
               Drag to reposition and use the slider to crop a square photo.
             </p>
@@ -405,7 +472,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
-              className="relative overflow-hidden rounded-2xl bg-black border-2 border-primary/50 shadow-lg touch-none select-none flex items-center justify-center cursor-grab active:cursor-grabbing"
+              className="relative overflow-hidden rounded-2xl bg-black border-2 border-primary/50 shadow-lg touch-none select-none flex items-center justify-center cursor-grab active:cursor-grabbing shrink-0"
               style={{ width: `${CROP_VIEWPORT_PX}px`, height: `${CROP_VIEWPORT_PX}px` }}
             >
               <img
@@ -441,12 +508,12 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
               </span>
             </div>
 
-            <div className="w-full flex gap-2 pt-2">
+            <div className="w-full flex gap-2 pt-2 pb-safe md:pb-0">
               <button
                 type="button"
                 disabled={croppingBusy}
                 onClick={handleCancelCrop}
-                className="flex-1 py-2.5 rounded-full bg-surface-container text-on-surface font-label-md text-sm font-semibold"
+                className="flex-1 py-2.5 min-h-[44px] rounded-full bg-surface-container text-on-surface font-label-md text-sm font-semibold"
               >
                 Cancel
               </button>
@@ -454,7 +521,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                 type="button"
                 disabled={croppingBusy}
                 onClick={handleApplyCrop}
-                className="flex-1 py-2.5 rounded-full bg-primary text-on-primary font-label-md text-sm font-bold shadow-sm disabled:opacity-60"
+                className="flex-1 py-2.5 min-h-[44px] rounded-full bg-primary text-on-primary font-label-md text-sm font-bold shadow-sm disabled:opacity-60"
               >
                 {croppingBusy ? 'Processing...' : 'Use photo'}
               </button>
@@ -462,166 +529,256 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
           </div>
         ) : (
           /* Main Edit Profile Form */
-          <form onSubmit={handleSave} className="pt-4 space-y-4">
-            {/* Avatar Picker */}
-            <div className="flex flex-col items-center gap-2.5">
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => fileInputRef.current?.click()}
-                className="relative group rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                aria-label="Change profile photo"
-              >
-                <Avatar
-                  src={effectivePreviewUrl}
-                  name={displayName || username}
-                  size="2xl"
-                  ring
-                  className="shadow-md group-hover:opacity-90 transition-opacity"
-                />
-                <span className="absolute bottom-0 right-0 w-8 h-8 rounded-full bg-primary text-on-primary flex items-center justify-center shadow-md ring-2 ring-surface">
-                  <span className="material-symbols-outlined text-[17px]">
-                    photo_camera
-                  </span>
-                </span>
-              </button>
-
-              <div className="flex items-center gap-3">
+          <>
+            <form
+              id="edit-profile-form"
+              onSubmit={handleSave}
+              onFocusCapture={handleFocusScrollIntoView}
+              className="flex-1 min-h-0 overflow-y-auto px-4 pt-4 pb-24 md:px-0 md:pt-4 md:pb-0 md:overflow-visible space-y-4"
+            >
+              {/* Avatar Picker */}
+              <div className="flex flex-col items-center gap-2.5">
                 <button
                   type="button"
                   disabled={saving}
                   onClick={() => fileInputRef.current?.click()}
-                  className="font-label-sm text-xs font-bold text-primary hover:underline"
+                  className="relative group rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  aria-label="Change profile photo"
                 >
-                  Change photo
+                  <Avatar
+                    src={effectivePreviewUrl}
+                    name={displayName || username}
+                    size="2xl"
+                    ring
+                    className="shadow-md group-hover:opacity-90 transition-opacity"
+                  />
+                  <span className="absolute bottom-0 right-0 w-8 h-8 rounded-full bg-primary text-on-primary flex items-center justify-center shadow-md ring-2 ring-surface">
+                    <span className="material-symbols-outlined text-[17px]">
+                      photo_camera
+                    </span>
+                  </span>
                 </button>
-                {effectivePreviewUrl && (
+
+                <div className="flex items-center gap-3">
                   <button
                     type="button"
                     disabled={saving}
-                    onClick={handleRemovePhoto}
-                    className="font-label-sm text-xs font-semibold text-error hover:underline"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="font-label-sm text-xs font-bold text-primary hover:underline min-h-[32px]"
                   >
-                    Remove photo
+                    Change photo
                   </button>
-                )}
+                  {effectivePreviewUrl && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={handleRemovePhoto}
+                      className="font-label-sm text-xs font-semibold text-error hover:underline min-h-[32px]"
+                    >
+                      Remove photo
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
 
-            {/* Name */}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between">
+              {/* Name */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label
+                    htmlFor="edit-profile-name"
+                    className="font-label-md text-xs font-bold text-on-surface"
+                  >
+                    Name
+                  </label>
+                  <span className="font-label-sm text-[11px] text-on-surface-variant tabular-nums">
+                    {displayName.length}/50
+                  </span>
+                </div>
+                <input
+                  id="edit-profile-name"
+                  type="text"
+                  required
+                  maxLength={50}
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value.slice(0, 50))}
+                  placeholder="Your name"
+                  className="w-full px-3.5 py-2.5 min-h-[44px] rounded-xl bg-surface-container-low border border-outline-variant/40 text-base md:text-sm text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
+                />
+              </div>
+
+              {/* Username */}
+              <div className="space-y-1">
                 <label
-                  htmlFor="edit-profile-name"
-                  className="font-label-md text-xs font-bold text-on-surface"
+                  htmlFor="edit-profile-username"
+                  className="font-label-md text-xs font-bold text-on-surface block"
                 >
-                  Name
+                  Username
                 </label>
-                <span className="font-label-sm text-[11px] text-on-surface-variant">
-                  {displayName.length}/50
-                </span>
+                <input
+                  id="edit-profile-username"
+                  type="text"
+                  required
+                  minLength={3}
+                  maxLength={20}
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="nature_explorer"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  className="w-full px-3.5 py-2.5 min-h-[44px] rounded-xl bg-surface-container-low border border-outline-variant/40 text-base md:text-sm text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
+                />
+                <p className="font-body-sm text-[11px] text-on-surface-variant leading-snug">
+                  3 to 20 letters, numbers, or underscores. If you change your username, old profile links will stop working.
+                </p>
               </div>
-              <input
-                id="edit-profile-name"
-                type="text"
-                required
-                maxLength={50}
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value.slice(0, 50))}
-                placeholder="Your name"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
-              />
-            </div>
 
-            {/* Username */}
-            <div className="space-y-1">
-              <label
-                htmlFor="edit-profile-username"
-                className="font-label-md text-xs font-bold text-on-surface block"
-              >
-                Username
-              </label>
-              <input
-                id="edit-profile-username"
-                type="text"
-                required
-                minLength={3}
-                maxLength={20}
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="nature_explorer"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/40"
-              />
-              <p className="font-body-sm text-[11px] text-on-surface-variant leading-snug">
-                3 to 20 letters, numbers, or underscores. If you change your username, old profile links will stop working.
-              </p>
-            </div>
+              {/* Bio */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label
+                    htmlFor="edit-profile-bio"
+                    className="font-label-md text-xs font-bold text-on-surface"
+                  >
+                    Bio
+                  </label>
+                  <span
+                    className={`font-label-sm text-[11px] tabular-nums ${
+                      bio.length >= 140 ? 'text-error font-semibold' : 'text-on-surface-variant'
+                    }`}
+                  >
+                    {bio.length}/150
+                  </span>
+                </div>
+                <textarea
+                  id="edit-profile-bio"
+                  rows={3}
+                  maxLength={150}
+                  value={bio}
+                  onChange={(e) => setBio(e.target.value.slice(0, 150))}
+                  placeholder="Tell people what you love spotting..."
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-base md:text-sm text-on-surface resize-none focus:outline-none focus:ring-2 focus:ring-primary/40"
+                />
+              </div>
 
-            {/* Bio */}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between">
-                <label
-                  htmlFor="edit-profile-bio"
-                  className="font-label-md text-xs font-bold text-on-surface"
+              {/* Desktop Error Banner */}
+              {error && (
+                <div
+                  role="alert"
+                  className="hidden md:flex p-3 rounded-xl bg-error-container/30 border border-error/30 items-start gap-2 text-xs text-error font-medium"
                 >
-                  Bio
-                </label>
-                <span
-                  className={`font-label-sm text-[11px] ${
-                    bio.length >= 140 ? 'text-error font-semibold' : 'text-on-surface-variant'
-                  }`}
+                  <span className="material-symbols-outlined text-[16px] shrink-0 mt-0.5">
+                    error_outline
+                  </span>
+                  <span>{error}</span>
+                </div>
+              )}
+
+              {/* Desktop Footer Actions (>= 768px, unchanged) */}
+              <div className="hidden md:flex gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleRequestClose}
+                  className="flex-1 py-2.5 rounded-full bg-surface-container text-on-surface font-label-md text-sm font-semibold hover:bg-surface-container-high transition-colors disabled:opacity-60"
                 >
-                  {bio.length}/150
-                </span>
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="flex-1 py-2.5 rounded-full bg-primary text-on-primary font-label-md text-sm font-bold shadow-md hover:opacity-95 transition-opacity disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
+                >
+                  {saving && (
+                    <span className="material-symbols-outlined text-[16px] animate-spin">
+                      progress_activity
+                    </span>
+                  )}
+                  <span>{saving ? 'Saving...' : 'Save'}</span>
+                </button>
               </div>
-              <textarea
-                id="edit-profile-bio"
-                rows={3}
-                maxLength={150}
-                value={bio}
-                onChange={(e) => setBio(e.target.value.slice(0, 150))}
-                placeholder="Tell people what you love spotting..."
-                className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-sm text-on-surface resize-none focus:outline-none focus:ring-2 focus:ring-primary/40"
-              />
-            </div>
+            </form>
 
-            {/* Error Banner */}
-            {error && (
-              <div
-                role="alert"
-                className="p-3 rounded-xl bg-error-container/30 border border-error/30 flex items-start gap-2 text-xs text-error font-medium"
-              >
-                <span className="material-symbols-outlined text-[16px] shrink-0 mt-0.5">
-                  error_outline
-                </span>
-                <span>{error}</span>
-              </div>
-            )}
-
-            {/* Footer Actions */}
-            <div className="flex gap-2 pt-2">
+            {/* Mobile Sticky Bottom Bar (< 768px) */}
+            <div
+              className="md:hidden shrink-0 border-t border-outline-variant/25 bg-surface px-4 pt-3 space-y-2.5"
+              style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 12px)' }}
+            >
+              {error && (
+                <div
+                  role="alert"
+                  className="p-2.5 rounded-xl bg-error-container/30 border border-error/30 flex items-start gap-2 text-xs text-error font-medium"
+                >
+                  <span className="material-symbols-outlined text-[16px] shrink-0 mt-0.5">
+                    error_outline
+                  </span>
+                  <span>{error}</span>
+                </div>
+              )}
               <button
                 type="button"
                 disabled={saving}
-                onClick={onClose}
-                className="flex-1 py-2.5 rounded-full bg-surface-container text-on-surface font-label-md text-sm font-semibold hover:bg-surface-container-high transition-colors disabled:opacity-60"
+                onClick={() => handleSave()}
+                className="w-full min-h-[44px] py-2.5 rounded-full bg-primary text-on-primary font-label-md text-sm font-bold shadow-md hover:opacity-95 transition-opacity disabled:opacity-60 inline-flex items-center justify-center gap-2"
               >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={saving}
-                className="flex-1 py-2.5 rounded-full bg-primary text-on-primary font-label-md text-sm font-bold shadow-md hover:opacity-95 transition-opacity disabled:opacity-60"
-              >
-                {saving ? 'Saving...' : 'Save'}
+                {saving && (
+                  <span className="material-symbols-outlined text-[18px] animate-spin">
+                    progress_activity
+                  </span>
+                )}
+                <span>{saving ? 'Saving...' : 'Save changes'}</span>
               </button>
             </div>
-          </form>
+          </>
         )}
       </div>
+
+      {/* Unsaved Changes Confirmation Dialog */}
+      {confirmDiscardOpen && (
+        <div
+          className="fixed inset-0 z-[80] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Discard unsaved changes"
+          onClick={(e) => {
+            e.stopPropagation();
+            setConfirmDiscardOpen(false);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs rounded-3xl bg-surface p-5 shadow-2xl border border-outline-variant/30 space-y-4 text-center"
+          >
+            <div className="space-y-1">
+              <h3 className="font-headline-sm text-base text-on-surface font-bold">
+                Discard changes?
+              </h3>
+              <p className="font-body-sm text-xs text-on-surface-variant leading-relaxed">
+                You have unsaved changes to your profile. If you leave now, your edits will be lost.
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDiscardOpen(false)}
+                className="flex-1 min-h-[44px] py-2 rounded-full bg-surface-container text-on-surface font-label-md text-xs font-semibold hover:bg-surface-container-high"
+              >
+                Keep editing
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmDiscardOpen(false);
+                  onClose();
+                }}
+                className="flex-1 min-h-[44px] py-2 rounded-full bg-error text-on-error font-label-md text-xs font-bold hover:opacity-95"
+              >
+                Discard
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

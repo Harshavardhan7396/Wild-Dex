@@ -16,6 +16,7 @@ import {
   NOTIFICATIONS_REFRESH_EVENT,
 } from '../../services/notificationsService';
 import { Avatar } from '../common/Avatar';
+import { CommunityPostComposerModal } from '../community/CommunityPostComposerModal';
 import { useTour } from '../../contexts/TourContext';
 
 interface HeaderProps {
@@ -46,6 +47,7 @@ export const ALL_NAV_ITEMS: NavItem[] = [
   { to: '/safety', label: 'Safety', icon: 'health_and_safety', tier: 'secondary' },
   { to: '/messages', label: 'Messages', icon: 'chat', tier: 'drawer' },
   { to: '/people', label: 'People', icon: 'person_search', tier: 'more' },
+  { to: '/places', label: 'Forest Guide', icon: 'park', tier: 'more' },
   { to: '/shared-collection', label: 'Shared Collection', icon: 'group_work', tier: 'more' },
   { to: '/leaderboard', label: 'Weekly Challenge', icon: 'trophy', tier: 'more' },
   { to: '/profile', label: 'Profile', icon: 'person', tier: 'account' },
@@ -69,6 +71,8 @@ export const Header: React.FC<HeaderProps> = ({
   const [unreadNotifications, setUnreadNotifications] = useState(0);
   const [hasCareDue, setHasCareDue] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [newPostOpen, setNewPostOpen] = useState(false);
+  const [drawerPostToast, setDrawerPostToast] = useState<string | null>(null);
   const moreDropdownRef = useRef<HTMLDivElement | null>(null);
   const avatarMenuRef = useRef<HTMLDivElement | null>(null);
   const hamburgerBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -760,6 +764,26 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
 
           <nav className="flex flex-col gap-1 flex-1" aria-label="Mobile navigation">
+            <button
+              type="button"
+              tabIndex={mobileMenuOpen ? 0 : -1}
+              onClick={() => {
+                setMobileMenuOpen(false);
+                if (!currentUser) {
+                  setAuthModalOpen(true);
+                  return;
+                }
+                setNewPostOpen(true);
+              }}
+              className="flex items-center justify-between gap-3 px-3.5 py-2.5 min-h-[44px] rounded-xl font-label-md text-label-md bg-primary/10 text-primary font-bold hover:bg-primary/15 transition-colors mb-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="material-symbols-outlined text-[20px] shrink-0" aria-hidden="true">
+                  add_circle
+                </span>
+                <span className="truncate">New post</span>
+              </span>
+            </button>
             {ALL_NAV_ITEMS.map((item) => {
               const isActive =
                 item.to === '/' ? location.pathname === '/' : location.pathname.startsWith(item.to);
@@ -808,6 +832,25 @@ export const Header: React.FC<HeaderProps> = ({
           </nav>
         </aside>
       </div>
+
+      {drawerPostToast && (
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[80] px-4 py-2 rounded-full bg-inverse-surface text-inverse-on-surface font-label-md text-label-md shadow-xl flex items-center gap-2">
+          <span className="material-symbols-outlined text-[18px] text-primary-fixed">
+            check_circle
+          </span>
+          <span>{drawerPostToast}</span>
+        </div>
+      )}
+
+      <CommunityPostComposerModal
+        open={newPostOpen}
+        onClose={() => setNewPostOpen(false)}
+        onPosted={() => {
+          setNewPostOpen(false);
+          setDrawerPostToast('Posted');
+          window.setTimeout(() => setDrawerPostToast(null), 2600);
+        }}
+      />
     </>
   );
 };

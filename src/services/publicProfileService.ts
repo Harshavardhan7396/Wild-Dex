@@ -171,7 +171,7 @@ export async function fetchUserFollowCounts(
   }
 }
 
-const POST_AUTHOR_COLUMNS = ['user_id', 'author_id', 'owner_id', 'creator_id'] as const;
+const POST_AUTHOR_COLUMNS = ['author_id', 'user_id', 'owner_id', 'creator_id'] as const;
 
 function isMissingSchemaColumnError(error: any, colName?: string): boolean {
   if (!error) return false;

@@ -16,6 +16,7 @@ export interface CommunityPost {
   collectionItemId: string | null;
   speciesName: string;
   scientificName: string;
+  category?: string;
   caption: string;
   placeLabel: string;
   photoPath: string;
@@ -27,6 +28,8 @@ export interface CommunityPost {
   commentsCount: number;
   isLiked: boolean;
 }
+
+export const COMMUNITY_POST_CREATED_EVENT = 'wilddex:community-post-created';
 
 export interface PostComment {
   id: string;
@@ -74,10 +77,10 @@ function isRelationshipMissingError(error: any): boolean {
   );
 }
 
-type AuthorColumn = 'user_id' | 'author_id' | 'owner_id' | 'creator_id';
+type AuthorColumn = 'author_id' | 'user_id' | 'owner_id' | 'creator_id';
 const AUTHOR_COL_CANDIDATES: AuthorColumn[] = [
-  'user_id',
   'author_id',
+  'user_id',
   'owner_id',
   'creator_id',
 ];
@@ -141,7 +144,7 @@ async function detectTableAuthorColumn(
     }
   }
 
-  const fallback: AuthorColumn = 'user_id';
+  const fallback: AuthorColumn = 'author_id';
   if (table === 'community_posts') cachedPostAuthorCol = fallback;
   else cachedCommentAuthorCol = fallback;
   return fallback;
@@ -598,7 +601,7 @@ async function hydratePosts(rawRows: any[], currentUserId: string): Promise<Comm
     const postAuthorId = extractAuthorId(row);
     const joinedProfile = row.public_profiles || fallbackProfiles.get(postAuthorId);
     const author = normalizeAuthor(joinedProfile, postAuthorId);
-    const photoPath = row.photo_path || row.photo_url || '';
+    const photoPath = row.photo_url || row.photo_path || '';
 
     return {
       id: row.id,
@@ -606,6 +609,7 @@ async function hydratePosts(rawRows: any[], currentUserId: string): Promise<Comm
       collectionItemId: row.collection_item_id || null,
       speciesName: row.species_name || row.species || 'Nature Discovery',
       scientificName: row.scientific_name || '',
+      category: row.category || '',
       caption: row.caption || '',
       placeLabel: row.place_label || row.location_label || row.location || '',
       photoPath,
@@ -715,7 +719,7 @@ export async function fetchCommunityPosts(params: {
   };
 
   try {
-    let activeCol: AuthorColumn = cachedPostAuthorCol || 'user_id';
+    let activeCol: AuthorColumn = cachedPostAuthorCol || 'author_id';
     const filterOpts = { skipVisibility: false, skipPlaceLabel: false };
     let { data, error } = await runPostsQuery(activeCol, filterOpts);
 
@@ -786,7 +790,7 @@ export async function fetchFollowedStories24h(followingIds: string[]): Promise<S
 
   try {
     const sinceIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-    const initialCol = cachedPostAuthorCol || 'user_id';
+    const initialCol = cachedPostAuthorCol || 'author_id';
     let { data, error } = await runStoriesQuery(initialCol, sinceIso);
 
     if (error && isMissingColumnError(error)) {
@@ -852,6 +856,7 @@ export async function createCommunityPost(params: {
   collectionItemId?: string | null;
   speciesName: string;
   scientificName?: string;
+  category?: string;
   caption: string;
   placeLabel: string;
   photoSource: File | string;
@@ -860,9 +865,9 @@ export async function createCommunityPost(params: {
   ensureSupabaseConfigured();
   const {
     userId,
-    collectionItemId = null,
     speciesName,
     scientificName = '',
+    category = '',
     caption,
     placeLabel,
     photoSource,
@@ -872,6 +877,7 @@ export async function createCommunityPost(params: {
   const cleanCaption = caption.trim();
   const cleanSpecies = speciesName.trim();
   const cleanPlace = placeLabel.trim();
+  const cleanCategory = category.trim();
 
   if (!cleanSpecies) {
     throw new Error('Please enter a species or animal name.');
@@ -886,15 +892,15 @@ export async function createCommunityPost(params: {
   try {
     const { photoPath, photoUrl } = await uploadPostPhoto(userId, photoSource);
 
-    let activeAuthorCol: AuthorColumn = cachedPostAuthorCol || 'user_id';
+    let activeAuthorCol: AuthorColumn = cachedPostAuthorCol || 'author_id';
     const insertPayload: Record<string, any> = {
       [activeAuthorCol]: userId,
-      collection_item_id: collectionItemId,
       species_name: cleanSpecies,
       scientific_name: scientificName.trim(),
+      category: cleanCategory || null,
       caption: cleanCaption,
       place_label: cleanPlace,
-      photo_path: photoPath,
+      photo_url: photoUrl || photoPath,
       visibility,
     };
 
@@ -928,6 +934,15 @@ export async function createCommunityPost(params: {
           }
         }
 
+        if (missingCol === 'photo_url') {
+          delete insertPayload.photo_url;
+          strippedCols.add('photo_url');
+          if (!strippedCols.has('photo_path')) {
+            insertPayload.photo_path = photoPath;
+            continue;
+          }
+        }
+
         if (missingCol === 'photo_path') {
           delete insertPayload.photo_path;
           strippedCols.add('photo_path');
@@ -953,7 +968,7 @@ export async function createCommunityPost(params: {
         }
       }
 
-      // Handle pre-existing tables with alternate NOT NULL columns (e.g. author_id or photo_url)
+      // Handle pre-existing tables with alternate NOT NULL columns (e.g. user_id or photo_path)
       if (String(error.code || '') === '23502') {
         const msgLower = String(error.message || '').toLowerCase();
         const extraAuthorCol = AUTHOR_COL_CANDIDATES.find(
@@ -965,6 +980,10 @@ export async function createCommunityPost(params: {
         }
         if (msgLower.includes('photo_url') && !('photo_url' in insertPayload)) {
           insertPayload.photo_url = photoUrl || photoPath;
+          continue;
+        }
+        if (msgLower.includes('photo_path') && !('photo_path' in insertPayload)) {
+          insertPayload.photo_path = photoPath;
           continue;
         }
       }
@@ -993,7 +1012,7 @@ export async function deleteCommunityPost(params: {
   const { userId, postId, photoPath } = params;
 
   try {
-    const initialCol = cachedPostAuthorCol || 'user_id';
+    const initialCol = cachedPostAuthorCol || 'author_id';
     let { error } = await supabase
       .from('community_posts')
       .delete()

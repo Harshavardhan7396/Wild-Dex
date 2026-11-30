@@ -11,6 +11,7 @@ import {
   todayLocalYmd,
   updateCareEntry,
 } from '../../services/careService';
+import { useMobileKeyboardViewport } from '../../hooks/useMobileKeyboardViewport';
 
 interface CareEntryFormModalProps {
   isOpen: boolean;
@@ -51,6 +52,8 @@ export const CareEntryFormModal: React.FC<CareEntryFormModalProps> = ({
   const [validationError, setValidationError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const { isMobile, viewportHeight, viewportOffsetTop, handleFocusScrollIntoView } =
+    useMobileKeyboardViewport(isOpen);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -224,9 +227,17 @@ export const CareEntryFormModal: React.FC<CareEntryFormModalProps> = ({
   const activePhotoPreview =
     photoDataUrl || (!removeExistingPhoto ? existingPhotoUrl : '');
 
+  const mobileSheetStyle: React.CSSProperties | undefined =
+    isMobile && viewportHeight
+      ? {
+          maxHeight: `${viewportHeight}px`,
+          marginTop: `${viewportOffsetTop}px`,
+        }
+      : undefined;
+
   return (
     <div
-      className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 no-print"
+      className="fixed inset-0 z-[75] bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 no-print"
       onClick={() => {
         if (!saving) onClose();
       }}
@@ -236,7 +247,8 @@ export const CareEntryFormModal: React.FC<CareEntryFormModalProps> = ({
         aria-modal="true"
         aria-label={isEdit ? 'Edit diary entry' : `Add entry for ${subjectName}`}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg max-h-[92dvh] bg-surface rounded-t-3xl sm:rounded-3xl shadow-2xl border border-outline-variant/30 flex flex-col overflow-hidden"
+        style={mobileSheetStyle}
+        className="w-full max-w-lg max-h-[100dvh] sm:max-h-[92dvh] bg-surface rounded-t-3xl sm:rounded-3xl shadow-2xl border border-outline-variant/30 flex flex-col overflow-hidden"
       >
         {/* Header */}
         <div className="px-4 sm:px-6 py-4 border-b border-outline-variant/25 flex items-center justify-between gap-3 shrink-0">
@@ -262,7 +274,8 @@ export const CareEntryFormModal: React.FC<CareEntryFormModalProps> = ({
         {/* Body */}
         <form
           onSubmit={handleSubmit}
-          className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-4"
+          onFocusCapture={handleFocusScrollIntoView}
+          className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 pt-4 pb-8 space-y-4"
         >
           {/* Type Chooser */}
           <div>
@@ -501,7 +514,10 @@ export const CareEntryFormModal: React.FC<CareEntryFormModalProps> = ({
         </form>
 
         {/* Footer */}
-        <div className="px-4 sm:px-6 py-3.5 border-t border-outline-variant/25 bg-surface-container-low/70 flex items-center justify-between gap-2.5 shrink-0 pb-safe">
+        <div
+          className="px-4 sm:px-6 pt-3 border-t border-outline-variant/25 bg-surface-container-low/80 flex items-center justify-between gap-2.5 shrink-0"
+          style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 12px)' }}
+        >
           <button
             type="button"
             disabled={saving}

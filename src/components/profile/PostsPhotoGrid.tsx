@@ -7,6 +7,8 @@ interface PostsPhotoGridProps {
   error: string | null;
   onRetry: () => void;
   emptyText?: string;
+  isOwnProfile?: boolean;
+  onCreatePost?: () => void;
 }
 
 function formatRelativeDate(isoDate: string): string {
@@ -27,6 +29,8 @@ export const PostsPhotoGrid: React.FC<PostsPhotoGridProps> = ({
   error,
   onRetry,
   emptyText = 'No posts yet.',
+  isOwnProfile = false,
+  onCreatePost,
 }) => {
   const [selectedPost, setSelectedPost] = useState<PublicUserPost | null>(null);
 
@@ -59,6 +63,28 @@ export const PostsPhotoGrid: React.FC<PostsPhotoGridProps> = ({
   }
 
   if (posts.length === 0) {
+    if (isOwnProfile && onCreatePost) {
+      return (
+        <div className="p-8 rounded-2xl bg-surface-container-low border border-outline-variant/20 text-center flex flex-col items-center gap-3">
+          <div className="w-12 h-12 rounded-full bg-primary/10 text-primary flex items-center justify-center">
+            <span className="material-symbols-outlined text-[28px]" aria-hidden="true">
+              photo_camera
+            </span>
+          </div>
+          <p className="font-body-md text-body-md text-on-surface font-medium">
+            Share your first discovery
+          </p>
+          <button
+            type="button"
+            onClick={onCreatePost}
+            className="px-5 py-2.5 min-h-[44px] rounded-full bg-primary text-on-primary font-label-md text-sm font-bold shadow-sm hover:opacity-95 active:scale-95 transition-all"
+          >
+            Create post
+          </button>
+        </div>
+      );
+    }
+
     return (
       <div className="p-8 rounded-2xl bg-surface-container-low border border-outline-variant/20 text-center flex flex-col items-center gap-2">
         <span className="material-symbols-outlined text-[32px] text-on-surface-variant">
@@ -74,6 +100,19 @@ export const PostsPhotoGrid: React.FC<PostsPhotoGridProps> = ({
   return (
     <>
       <div className="grid grid-cols-3 gap-1 sm:gap-1.5">
+        {isOwnProfile && onCreatePost && (
+          <button
+            type="button"
+            onClick={onCreatePost}
+            aria-label="Create post"
+            className="aspect-square rounded-lg border-2 border-dashed border-primary/40 bg-primary/5 hover:bg-primary/10 hover:border-primary flex flex-col items-center justify-center gap-1 text-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          >
+            <span className="material-symbols-outlined text-[28px]" aria-hidden="true">
+              add
+            </span>
+            <span className="font-label-sm text-[11px] font-bold">New post</span>
+          </button>
+        )}
         {posts.map((post) => (
           <button
             key={post.id}

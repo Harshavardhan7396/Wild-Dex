@@ -25,6 +25,7 @@ interface ProfileHeaderCardProps {
   // Own profile actions
   onEditProfile?: () => void;
   onShareProfile?: () => void;
+  onCreatePost?: () => void;
 
   // Visitor profile actions
   relationship?: UserRelationship;
@@ -65,6 +66,7 @@ export const ProfileHeaderCard: React.FC<ProfileHeaderCardProps> = ({
   onFollowingTap,
   onEditProfile,
   onShareProfile,
+  onCreatePost,
   relationship,
   followBusy = false,
   messageBusy = false,
@@ -131,14 +133,29 @@ export const ProfileHeaderCard: React.FC<ProfileHeaderCardProps> = ({
     <div className="p-4 sm:p-space-md rounded-3xl bg-surface-container-high border border-outline-variant/20 shadow-sm flex flex-col gap-3.5">
       {/* Top Row: Large Round Photo (left) + Username & 3 Tappable Numbers (right) */}
       <div className="flex items-center gap-4 sm:gap-6">
-        <Avatar
-          src={avatarUrl}
-          name={displayName || username}
-          alt={username || displayName}
-          size="2xl"
-          ring
-          className="shadow-md"
-        />
+        <div className="relative shrink-0">
+          <Avatar
+            src={avatarUrl}
+            name={displayName || username}
+            alt={username || displayName}
+            size="2xl"
+            ring
+            className="shadow-md"
+          />
+          {isOwnProfile && onCreatePost && (
+            <button
+              type="button"
+              onClick={onCreatePost}
+              aria-label="New post"
+              title="New post"
+              className="absolute bottom-0 right-0 w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-primary text-on-primary flex items-center justify-center shadow-md ring-2 ring-surface hover:scale-105 active:scale-95 transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              <span className="material-symbols-outlined text-[18px] font-bold" aria-hidden="true">
+                add
+              </span>
+            </button>
+          )}
+        </div>
 
         <div className="flex-1 min-w-0 space-y-2.5">
           <div className="flex flex-wrap items-center gap-1.5 min-w-0">

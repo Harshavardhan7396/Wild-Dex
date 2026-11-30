@@ -644,7 +644,7 @@ export const GroupDetailPage: React.FC = () => {
                     value={postTitle}
                     onChange={(e) => setPostTitle(e.target.value)}
                     placeholder="Add a short title..."
-                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-surface-container-low border border-outline-variant/35 text-sm text-on-surface placeholder:text-on-surface-variant/75 focus:outline-none focus:border-primary"
+                    className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-surface-container-low border border-outline-variant/35 text-base sm:text-sm text-on-surface placeholder:text-on-surface-variant/75 focus:outline-none focus:border-primary"
                   />
                 </div>
 
@@ -663,7 +663,7 @@ export const GroupDetailPage: React.FC = () => {
                     value={postBody}
                     onChange={(e) => setPostBody(e.target.value)}
                     placeholder={`Share a sighting, question, or tip with ${group.name}...`}
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/35 text-sm text-on-surface placeholder:text-on-surface-variant/75 focus:outline-none focus:border-primary resize-y"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/35 text-base sm:text-sm text-on-surface placeholder:text-on-surface-variant/75 focus:outline-none focus:border-primary resize-y"
                   />
                 </div>
 
@@ -695,7 +695,7 @@ export const GroupDetailPage: React.FC = () => {
                 )}
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <div>
+                  <div className="min-w-0">
                     <input
                       ref={fileInputRef}
                       type="file"
@@ -706,7 +706,7 @@ export const GroupDetailPage: React.FC = () => {
                     />
                     <label
                       htmlFor="group-post-photo-input"
-                      className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[44px] rounded-full bg-surface-container hover:bg-surface-container-high text-on-surface text-xs sm:text-sm font-semibold cursor-pointer transition-colors"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[44px] rounded-full bg-surface-container hover:bg-surface-container-high text-on-surface text-xs sm:text-sm font-semibold cursor-pointer transition-colors whitespace-nowrap"
                     >
                       <ImagePlus className="w-4 h-4 text-primary shrink-0" aria-hidden="true" />
                       <span>{photoFile || prefillPhotoUrl ? 'Change photo' : 'Add photo'}</span>
@@ -716,7 +716,7 @@ export const GroupDetailPage: React.FC = () => {
                   <button
                     type="submit"
                     disabled={creatingPost || !postBody.trim()}
-                    className="px-5 py-2.5 min-h-[44px] rounded-full bg-primary text-on-primary text-xs sm:text-sm font-semibold shadow-sm hover:opacity-95 active:scale-[0.98] transition-all disabled:opacity-50"
+                    className="px-5 py-2.5 min-h-[44px] rounded-full bg-primary text-on-primary text-xs sm:text-sm font-semibold shadow-sm hover:opacity-95 active:scale-[0.98] transition-all disabled:opacity-50 shrink-0"
                   >
                     {creatingPost ? 'Posting...' : 'Post'}
                   </button>

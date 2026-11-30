@@ -50,18 +50,28 @@ function normalizeNumber(val: unknown): number {
   return 0;
 }
 
-export function normalizeChatMessageRow(row: any): ChatMessage {
-  const isReadBool = typeof row?.is_read === 'boolean' ? row.is_read : false;
-  const readAt =
-    row?.read_at ? String(row.read_at) : isReadBool ? String(row?.updated_at || row?.created_at || new Date().toISOString()) : null;
+function formatSupabaseChatError(error: any, fallback: string): string {
+  const raw = String(error?.message || '').trim();
+  const code = String(error?.code || '').trim();
+  if (!raw) return fallback;
+  const lower = raw.toLowerCase();
+  if (lower.includes('violates row-level security')) {
+    return 'You can only message people who follow you back';
+  }
+  if (code === '42P17' || lower.includes('infinite recursion')) {
+    return 'Chat permissions need a database policy update (run supabase/migrations/007_fix_chat_rls_recursion.sql in Supabase).';
+  }
+  return raw;
+}
 
+export function normalizeChatMessageRow(row: any): ChatMessage {
   return {
     id: String(row?.id || ''),
     conversationId: String(row?.conversation_id || ''),
-    senderId: String(row?.sender_id || row?.user_id || ''),
-    body: String(row?.body ?? row?.content ?? row?.text ?? ''),
+    senderId: String(row?.sender_id || ''),
+    body: String(row?.body ?? ''),
     createdAt: String(row?.created_at || new Date().toISOString()),
-    readAt,
+    readAt: row?.read_at ? String(row.read_at) : null,
   };
 }
 
@@ -228,7 +238,8 @@ export async function startConversation(otherUserId: string): Promise<string> {
     });
 
     if (error) {
-      throw new Error(error.message || 'Could not start conversation.');
+      console.error('Supabase start_conversation error:', error);
+      throw new Error(formatSupabaseChatError(error, 'Could not start conversation.'));
     }
 
     if (typeof data === 'string' && data.trim()) {
@@ -383,11 +394,12 @@ export async function fetchConversationMessages(params: {
 }
 
 /**
- * Insert a new message with sender_id = signed-in user's id.
+ * Verify conversation exists via start_conversation RPC, get sender_id from supabase.auth.getUser(),
+ * and insert into messages with strictly conversation_id, sender_id, and body.
  */
 export async function sendChatMessage(params: {
-  conversationId: string;
-  senderId: string;
+  conversationId?: string;
+  otherUserId?: string;
   body: string;
 }): Promise<ChatMessage> {
   if (!isSupabaseConfigured) {
@@ -403,12 +415,36 @@ export async function sendChatMessage(params: {
   }
 
   try {
+    const { data: userData, error: userError } = await supabase.auth.getUser();
+    if (userError || !userData?.user?.id) {
+      console.error('Supabase auth.getUser error while sending message:', userError);
+      throw new Error(
+        formatSupabaseChatError(userError, 'Please sign in again to send messages.')
+      );
+    }
+    const senderId = userData.user.id;
+
+    let otherUserId = (params.otherUserId || '').trim();
+    if (!otherUserId && params.conversationId) {
+      const conversations = await fetchMyConversations();
+      const matched = conversations.find((c) => c.id === params.conversationId);
+      if (matched?.otherUserId) {
+        otherUserId = matched.otherUserId;
+      }
+    }
+
+    if (!otherUserId) {
+      throw new Error('Could not verify this conversation. Please reopen the chat.');
+    }
+
+    const verifiedConversationId = await startConversation(otherUserId);
+
     const { data, error } = await supabase
       .from('messages')
       .insert([
         {
-          conversation_id: params.conversationId,
-          sender_id: params.senderId,
+          conversation_id: verifiedConversationId,
+          sender_id: senderId,
           body: cleanBody,
         },
       ])
@@ -416,13 +452,17 @@ export async function sendChatMessage(params: {
       .single();
 
     if (error) {
-      throw new Error(error.message || 'Could not send message.');
+      console.error('Supabase messages insert error:', error);
+      throw new Error(formatSupabaseChatError(error, 'Could not send message.'));
     }
 
     return normalizeChatMessageRow(data);
   } catch (err: any) {
     console.error('Error sending message:', err);
-    throw err instanceof Error ? err : new Error('Could not send message.');
+    if (err instanceof Error) {
+      throw new Error(formatSupabaseChatError(err, err.message || 'Could not send message.'));
+    }
+    throw new Error(formatSupabaseChatError(err, 'Could not send message.'));
   }
 }
 

@@ -1371,57 +1371,84 @@ AS $$
     );
 $$;
 
+-- Security helpers: non-recursive RLS checks for conversations and messages
+CREATE OR REPLACE FUNCTION public.is_conversation_participant(
+  p_conversation_id UUID,
+  p_user_id UUID DEFAULT auth.uid()
+)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT
+    p_conversation_id IS NOT NULL
+    AND p_user_id IS NOT NULL
+    AND EXISTS (
+      SELECT 1
+      FROM public.conversation_participants cp
+      WHERE cp.conversation_id = p_conversation_id
+        AND cp.user_id = p_user_id
+    );
+$$;
+
+CREATE OR REPLACE FUNCTION public.can_send_conversation_message(
+  p_conversation_id UUID,
+  p_sender_id UUID DEFAULT auth.uid()
+)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT
+    p_conversation_id IS NOT NULL
+    AND p_sender_id IS NOT NULL
+    AND p_sender_id = auth.uid()
+    AND EXISTS (
+      SELECT 1
+      FROM public.conversation_participants cp1
+      JOIN public.conversation_participants cp2
+        ON cp2.conversation_id = cp1.conversation_id
+       AND cp2.user_id <> cp1.user_id
+      WHERE cp1.conversation_id = p_conversation_id
+        AND cp1.user_id = p_sender_id
+        AND public.are_mutual_friends(p_sender_id, cp2.user_id)
+    );
+$$;
+
+REVOKE ALL ON FUNCTION public.is_conversation_participant(UUID, UUID) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.is_conversation_participant(UUID, UUID) TO authenticated, service_role;
+
+REVOKE ALL ON FUNCTION public.can_send_conversation_message(UUID, UUID) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.can_send_conversation_message(UUID, UUID) TO authenticated, service_role;
+
 -- RLS policies for conversations / participants / messages
 DROP POLICY IF EXISTS "Participants can view their conversations" ON public.conversations;
 CREATE POLICY "Participants can view their conversations"
   ON public.conversations FOR SELECT
   TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.conversation_participants cp
-      WHERE cp.conversation_id = conversations.id AND cp.user_id = auth.uid()
-    )
-  );
+  USING (public.is_conversation_participant(id, auth.uid()));
 
 DROP POLICY IF EXISTS "Participants can view conversation members" ON public.conversation_participants;
 CREATE POLICY "Participants can view conversation members"
   ON public.conversation_participants FOR SELECT
   TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.conversation_participants cp
-      WHERE cp.conversation_id = conversation_participants.conversation_id
-        AND cp.user_id = auth.uid()
-    )
-  );
+  USING (public.is_conversation_participant(conversation_id, auth.uid()));
 
 DROP POLICY IF EXISTS "Participants can view messages" ON public.messages;
 CREATE POLICY "Participants can view messages"
   ON public.messages FOR SELECT
   TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.conversation_participants cp
-      WHERE cp.conversation_id = messages.conversation_id
-        AND cp.user_id = auth.uid()
-    )
-  );
+  USING (public.is_conversation_participant(conversation_id, auth.uid()));
 
 DROP POLICY IF EXISTS "Mutual friends can send messages" ON public.messages;
 CREATE POLICY "Mutual friends can send messages"
   ON public.messages FOR INSERT
   TO authenticated
-  WITH CHECK (
-    auth.uid() = sender_id
-    AND EXISTS (
-      SELECT 1 FROM public.conversation_participants cp1
-      JOIN public.conversation_participants cp2
-        ON cp2.conversation_id = cp1.conversation_id AND cp2.user_id <> cp1.user_id
-      WHERE cp1.conversation_id = messages.conversation_id
-        AND cp1.user_id = auth.uid()
-        AND public.are_mutual_friends(auth.uid(), cp2.user_id)
-    )
-  );
+  WITH CHECK (public.can_send_conversation_message(conversation_id, sender_id));
 
 DROP POLICY IF EXISTS "Users can delete own messages" ON public.messages;
 CREATE POLICY "Users can delete own messages"
