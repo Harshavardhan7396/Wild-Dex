@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import markerIcon2x from 'leaflet/dist/images/marker-icon-2x.png';
 import markerIcon from 'leaflet/dist/images/marker-icon.png';
 import markerShadow from 'leaflet/dist/images/marker-shadow.png';
@@ -53,7 +54,9 @@ export const PlaceLeafletMap: React.FC<PlaceLeafletMapProps> = ({
       }).addTo(map);
 
       const marker = L.marker([lat, lng], { icon: DEFAULT_PIN_ICON }).addTo(map);
-      marker.bindPopup(name);
+      const popupEl = document.createElement('div');
+      popupEl.textContent = name;
+      marker.bindPopup(popupEl);
 
       if (radiusKm && radiusKm > 0) {
         const circle = L.circle([lat, lng], {

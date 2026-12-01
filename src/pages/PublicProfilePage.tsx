@@ -49,6 +49,10 @@ import {
   JoinedGroupSummary,
   fetchUserJoinedGroups,
 } from '../services/groupsService';
+import {
+  fetchFeaturedDatesForPosts,
+  fetchMyNominatedPostIds,
+} from '../services/photoOfTheDayService';
 
 const REPORT_REASONS = [
   'Spam or misleading sightings',
@@ -83,6 +87,8 @@ export const PublicProfilePage: React.FC = () => {
   const [posts, setPosts] = useState<PublicUserPost[]>([]);
   const [postsLoading, setPostsLoading] = useState(false);
   const [postsError, setPostsError] = useState<string | null>(null);
+  const [featuredByPostId, setFeaturedByPostId] = useState<Record<string, string>>({});
+  const [nominatedPostIds, setNominatedPostIds] = useState<Set<string>>(() => new Set());
 
   const [collectionItems, setCollectionItems] = useState<PublicCollectionItem[]>([]);
   const [collectionLoading, setCollectionLoading] = useState(false);
@@ -134,6 +140,7 @@ export const PublicProfilePage: React.FC = () => {
       scientificName: created.scientificName,
       caption: created.caption,
       photoUrl: created.photoUrl,
+      visibility: created.visibility,
       createdAt: created.createdAt,
     };
     let added = false;
@@ -147,6 +154,15 @@ export const PublicProfilePage: React.FC = () => {
         prev ? { ...prev, postsCount: prev.postsCount + 1 } : prev
       );
     }
+  }, []);
+
+  const handleNominationChange = useCallback((postId: string, nominated: boolean) => {
+    setNominatedPostIds((prev) => {
+      const next = new Set(prev);
+      if (nominated) next.add(postId);
+      else next.delete(postId);
+      return next;
+    });
   }, []);
 
   useEffect(() => {
@@ -172,10 +188,16 @@ export const PublicProfilePage: React.FC = () => {
     setPostsLoading(true);
     setPostsError(null);
     try {
-      const data = asSelf
-        ? await fetchMyCommunityPosts(targetUserId)
-        : await fetchPublicUserPosts(targetUserId);
+      const [data, nominated] = await Promise.all([
+        asSelf
+          ? fetchMyCommunityPosts(targetUserId)
+          : fetchPublicUserPosts(targetUserId),
+        asSelf ? fetchMyNominatedPostIds() : Promise.resolve(new Set<string>()),
+      ]);
       setPosts(data);
+      setNominatedPostIds(nominated);
+      const featured = await fetchFeaturedDatesForPosts(data.map((p) => p.id));
+      setFeaturedByPostId(featured);
     } catch (err: any) {
       setPostsError(err?.message || 'Could not load posts.');
     } finally {
@@ -326,6 +348,8 @@ export const PublicProfilePage: React.FC = () => {
     setRelationshipError(null);
     setConfirmCancelRequestOpen(false);
     setPosts([]);
+    setFeaturedByPostId({});
+    setNominatedPostIds(new Set());
     setCollectionItems([]);
     setUserQuestions([]);
     setUserAnswers([]);
@@ -936,6 +960,10 @@ export const PublicProfilePage: React.FC = () => {
                   onRetry={() => loadPosts(profile.id, isOwnProfile)}
                   emptyText="No public posts yet."
                   isOwnProfile={isOwnProfile}
+                  isAccountPublic={profile.isPublic}
+                  featuredByPostId={featuredByPostId}
+                  nominatedPostIds={nominatedPostIds}
+                  onNominationChange={handleNominationChange}
                   onCreatePost={isOwnProfile ? () => setNewPostOpen(true) : undefined}
                 />
               )}

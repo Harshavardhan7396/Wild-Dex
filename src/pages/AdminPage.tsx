@@ -13,6 +13,9 @@ import {
   formatReportTargetType,
   resolveAdminReport,
 } from '../services/adminService';
+import { AdminPhotoOfTheDayTab } from '../components/admin/AdminPhotoOfTheDayTab';
+
+type AdminSectionTab = 'moderation' | 'photo_of_the_day';
 
 const STATUS_TABS: Array<{ id: ReportStatusFilter; label: string }> = [
   { id: 'open', label: 'Open' },
@@ -49,6 +52,9 @@ export const AdminPage: React.FC = () => {
   const [adminStatus, setAdminStatus] = useState<'checking' | 'allowed' | 'denied'>(
     'checking'
   );
+
+  // Section tab
+  const [adminSection, setAdminSection] = useState<AdminSectionTab>('moderation');
 
   // Stats state
   const [stats, setStats] = useState<AdminStats | null>(null);
@@ -308,8 +314,46 @@ export const AdminPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Stats Cards */}
-      <section aria-label="Moderation stats">
+      {/* Admin Section Tabs */}
+      <div
+        role="tablist"
+        aria-label="Admin sections"
+        className="flex flex-wrap sm:flex-nowrap bg-surface-container-low p-1 rounded-2xl sm:rounded-full gap-1 border border-outline-variant/20"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={adminSection === 'moderation'}
+          onClick={() => setAdminSection('moderation')}
+          className={`flex-1 min-w-[120px] min-h-[40px] py-1.5 px-3 rounded-full font-label-md text-xs sm:text-sm transition-all ${
+            adminSection === 'moderation'
+              ? 'bg-surface-container-lowest text-primary font-bold shadow-sm'
+              : 'text-on-surface-variant hover:text-on-surface'
+          }`}
+        >
+          Reports
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={adminSection === 'photo_of_the_day'}
+          onClick={() => setAdminSection('photo_of_the_day')}
+          className={`flex-1 min-w-[140px] min-h-[40px] py-1.5 px-3 rounded-full font-label-md text-xs sm:text-sm transition-all ${
+            adminSection === 'photo_of_the_day'
+              ? 'bg-surface-container-lowest text-primary font-bold shadow-sm'
+              : 'text-on-surface-variant hover:text-on-surface'
+          }`}
+        >
+          Photo of the Day
+        </button>
+      </div>
+
+      {adminSection === 'photo_of_the_day' ? (
+        <AdminPhotoOfTheDayTab onToast={setToast} />
+      ) : (
+        <>
+          {/* Stats Cards */}
+          <section aria-label="Moderation stats">
         {statsLoading && !stats ? (
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 animate-pulse">
             {[0, 1, 2, 3, 4, 5, 6].map((idx) => (
@@ -624,6 +668,8 @@ export const AdminPage: React.FC = () => {
             </div>
           )}
         </div>
+      )}
+        </>
       )}
 
       {/* Delete Content Confirmation Modal */}

@@ -79,6 +79,7 @@ export interface PublicUserPost {
   scientificName: string;
   caption: string;
   photoUrl: string;
+  visibility?: 'public' | 'followers';
   createdAt: string;
 }
 
@@ -261,6 +262,7 @@ async function hydrateUserPostRows(
         scientificName: String(row.scientific_name || ''),
         caption: String(row.caption || ''),
         photoUrl,
+        visibility: row.visibility === 'followers' ? 'followers' : 'public',
         createdAt: String(row.created_at || ''),
       };
     })

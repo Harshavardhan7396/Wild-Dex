@@ -1,40 +1,27 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { AuthPromptCard } from '../components/auth/AuthPromptCard';
 import { PlaceLeafletMap } from '../components/places/PlaceLeafletMap';
+import { PlaceSpeciesTab } from '../components/places/PlaceSpeciesTab';
+import { PlaceTripTab } from '../components/places/PlaceTripTab';
 import {
-  NearbyPlaceSpeciesItem,
   WildPlace,
   WikipediaPlaceSummary,
-  fetchNearbyPlaceSpecies,
   fetchWikipediaPlaceSummary,
   fetchWildPlaceBySlug,
   formatVerifiedDate,
   getPlaceTypeLabel,
 } from '../services/placesService';
-import { ExploreSearchResult, searchSpecies } from '../services/speciesService';
 
 type PlaceTabId = 'overview' | 'visit' | 'species' | 'trip';
-
-interface TripCheckItem {
-  id: string;
-  text: string;
-  done: boolean;
-  custom?: boolean;
-}
-
-interface TripPlannerData {
-  visitDate: string;
-  notes: string;
-  checklist: TripCheckItem[];
-}
 
 const PLACE_DISCLAIMER =
   'Rules, fees, timings and closures change. Always confirm with the official forest department before you travel. Never enter restricted or core areas without permission.';
 
 export const PlaceDetailPage: React.FC = () => {
   const { slug } = useParams<{ slug: string }>();
+  const [searchParams] = useSearchParams();
   const { currentUser, loading: authLoading } = useAuth();
 
   const [place, setPlace] = useState<WildPlace | null>(null);
@@ -45,25 +32,24 @@ export const PlaceDetailPage: React.FC = () => {
   const [wikiSummary, setWikiSummary] = useState<WikipediaPlaceSummary | null>(null);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<PlaceTabId>('overview');
+  const tabParam = searchParams.get('tab');
+  const resolvedInitialTab: PlaceTabId =
+    tabParam === 'overview' || tabParam === 'visit' || tabParam === 'species' || tabParam === 'trip'
+      ? tabParam
+      : 'overview';
+  const [activeTab, setActiveTab] = useState<PlaceTabId>(resolvedInitialTab);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Species tab state
-  const [nearbySpecies, setNearbySpecies] = useState<NearbyPlaceSpeciesItem[]>([]);
-  const [nearbyLoading, setNearbyLoading] = useState(false);
-  const [nearbyError, setNearbyError] = useState<string | null>(null);
-  const [speciesQuery, setSpeciesQuery] = useState('');
-  const [speciesResults, setSpeciesResults] = useState<ExploreSearchResult[]>([]);
-  const [speciesSearching, setSpeciesSearching] = useState(false);
-  const [speciesSearchError, setSpeciesSearchError] = useState<string | null>(null);
-
-  // My trip tab state (persisted locally per user + place slug)
-  const [tripData, setTripData] = useState<TripPlannerData>({
-    visitDate: '',
-    notes: '',
-    checklist: [],
-  });
-  const [newChecklistItem, setNewChecklistItem] = useState('');
+  useEffect(() => {
+    if (
+      tabParam === 'overview' ||
+      tabParam === 'visit' ||
+      tabParam === 'species' ||
+      tabParam === 'trip'
+    ) {
+      setActiveTab(tabParam);
+    }
+  }, [tabParam]);
 
   useEffect(() => {
     if (!toast) return;
@@ -129,151 +115,7 @@ export const PlaceDetailPage: React.FC = () => {
     };
   }, [place?.id, place?.wikiTitle]);
 
-  // Load nearby wildlife sightings from iNaturalist when Species tab is opened and coords exist
-  const loadNearbySpecies = useCallback(
-    async (signal?: AbortSignal) => {
-      if (!place || place.lat === null || place.lng === null) {
-        setNearbySpecies([]);
-        return;
-      }
-      setNearbyLoading(true);
-      setNearbyError(null);
-      try {
-        const list = await fetchNearbyPlaceSpecies({
-          lat: place.lat,
-          lng: place.lng,
-          radiusKm: place.radiusKm,
-          signal,
-        });
-        setNearbySpecies(list);
-      } catch (err: any) {
-        if (err?.name === 'AbortError') return;
-        setNearbyError(err?.message || 'Could not load nearby species.');
-      } finally {
-        setNearbyLoading(false);
-      }
-    },
-    [place]
-  );
 
-  useEffect(() => {
-    if (activeTab !== 'species') return;
-    if (!place || place.lat === null || place.lng === null) return;
-    if (nearbySpecies.length > 0) return;
-
-    const controller = new AbortController();
-    loadNearbySpecies(controller.signal);
-    return () => controller.abort();
-  }, [activeTab, place, nearbySpecies.length, loadNearbySpecies]);
-
-  // Debounced manual species search inside Species tab
-  useEffect(() => {
-    if (activeTab !== 'species') return;
-    const trimmed = speciesQuery.trim();
-    if (trimmed.length < 2) {
-      setSpeciesResults([]);
-      setSpeciesSearching(false);
-      setSpeciesSearchError(null);
-      return;
-    }
-
-    const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      setSpeciesSearching(true);
-      setSpeciesSearchError(null);
-      try {
-        const res = await searchSpecies(trimmed, null, controller.signal);
-        setSpeciesResults(res.slice(0, 12));
-      } catch (err: any) {
-        if (err?.name === 'AbortError') return;
-        setSpeciesSearchError(err?.message || 'Could not search species.');
-      } finally {
-        setSpeciesSearching(false);
-      }
-    }, 300);
-
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [speciesQuery, activeTab]);
-
-  // Load / initialize My Trip local storage state
-  const tripStorageKey = useMemo(() => {
-    if (!currentUser?.id || !place?.slug) return '';
-    return `wilddex_place_trip_v1_${currentUser.id}_${place.slug}`;
-  }, [currentUser?.id, place?.slug]);
-
-  useEffect(() => {
-    if (!place || !tripStorageKey || typeof window === 'undefined') return;
-    try {
-      const raw = localStorage.getItem(tripStorageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as TripPlannerData;
-        if (parsed && Array.isArray(parsed.checklist)) {
-          setTripData(parsed);
-          return;
-        }
-      }
-    } catch {
-      // Fall through to defaults
-    }
-
-    const defaultItems: TripCheckItem[] = [
-      ...place.whatToCarry.map((item, idx) => ({
-        id: `carry-${idx}`,
-        text: item,
-        done: false,
-      })),
-      ...place.thingsToDo.map((item, idx) => ({
-        id: `todo-${idx}`,
-        text: item,
-        done: false,
-      })),
-    ];
-
-    setTripData({
-      visitDate: '',
-      notes: '',
-      checklist: defaultItems,
-    });
-  }, [place, tripStorageKey]);
-
-  const saveTripData = useCallback(
-    (next: TripPlannerData) => {
-      setTripData(next);
-      if (!tripStorageKey || typeof window === 'undefined') return;
-      try {
-        localStorage.setItem(tripStorageKey, JSON.stringify(next));
-      } catch {
-        // Ignore storage quota errors
-      }
-    },
-    [tripStorageKey]
-  );
-
-  const handleToggleChecklistItem = (id: string) => {
-    saveTripData({
-      ...tripData,
-      checklist: tripData.checklist.map((item) =>
-        item.id === id ? { ...item, done: !item.done } : item
-      ),
-    });
-  };
-
-  const handleAddChecklistItem = (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = newChecklistItem.trim();
-    if (!clean) return;
-    saveTripData({
-      ...tripData,
-      checklist: [
-        ...tripData.checklist,
-        { id: `custom-${Date.now()}`, text: clean, done: false, custom: true },
-      ],
-    });
-    setNewChecklistItem('');
-  };
 
   const handleShare = async () => {
     if (!place) return;
@@ -495,7 +337,7 @@ export const PlaceDetailPage: React.FC = () => {
           )}
 
           {/* Hero Photo & Header */}
-          <header className="rounded-3xl bg-surface-container-lowest border border-outline-variant/25 shadow-sm overflow-hidden print-avoid-break">
+          <section className="rounded-3xl bg-surface-container-lowest border border-outline-variant/25 shadow-sm overflow-hidden print-avoid-break">
             <div className="w-full h-56 sm:h-72 bg-surface-container overflow-hidden">
               {heroPhotoUrl && !heroImgFailed ? (
                 <img
@@ -531,11 +373,11 @@ export const PlaceDetailPage: React.FC = () => {
                 </p>
               )}
             </div>
-          </header>
+          </section>
 
           {/* Tabs */}
           <div
-            className="no-print flex items-center gap-1.5 p-1.5 rounded-2xl bg-surface-container-low border border-outline-variant/25 overflow-x-auto no-scrollbar"
+            className="no-print grid grid-cols-2 sm:flex sm:items-center gap-1.5 p-1.5 rounded-2xl bg-surface-container-low border border-outline-variant/25"
             role="tablist"
             aria-label="Place sections"
           >
@@ -660,6 +502,15 @@ export const PlaceDetailPage: React.FC = () => {
                   Source note: {place.sourceNotes}
                 </p>
               )}
+
+              {!place.overview &&
+                !place.bestTime &&
+                place.thingsToDo.length === 0 &&
+                !wikiSummary?.extract && (
+                  <div className="p-6 rounded-2xl bg-surface-container-low border border-outline-variant/25 text-center text-sm text-on-surface-variant">
+                    No overview details have been added for this place yet.
+                  </div>
+                )}
             </div>
           )}
 
@@ -871,294 +722,26 @@ export const PlaceDetailPage: React.FC = () => {
 
           {/* TAB 3: Species */}
           {activeTab === 'species' && (
-            <div className="space-y-4">
-              {/* Search species in WildDex */}
-              <div className="p-4 rounded-2xl bg-surface-container-lowest border border-outline-variant/25 space-y-3">
-                <div>
-                  <h2 className="font-headline-sm text-base text-on-surface font-bold">
-                    Look up a species
-                  </h2>
-                  <p className="text-xs text-on-surface-variant mt-0.5">
-                    Search wildlife or plants you might spot at {place.name}.
-                  </p>
-                </div>
-
-                <div className="relative">
-                  <span
-                    className="material-symbols-outlined text-[20px] text-on-surface-variant absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                    aria-hidden="true"
-                  >
-                    search
-                  </span>
-                  <input
-                    type="search"
-                    value={speciesQuery}
-                    onChange={(e) => setSpeciesQuery(e.target.value)}
-                    placeholder="Search tiger, hornbill, orchid..."
-                    aria-label="Search species"
-                    className="w-full min-h-[44px] pl-10 pr-10 py-2 rounded-xl bg-surface-container-low border border-outline-variant/35 text-base sm:text-sm text-on-surface placeholder:text-on-surface-variant/75 focus:outline-none focus:border-primary"
-                  />
-                  {speciesQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setSpeciesQuery('')}
-                      aria-label="Clear species search"
-                      className="w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:bg-surface-container absolute right-1 top-1/2 -translate-y-1/2"
-                    >
-                      <span className="material-symbols-outlined text-[18px]">close</span>
-                    </button>
-                  )}
-                </div>
-
-                {speciesSearching && (
-                  <p className="text-xs text-on-surface-variant flex items-center gap-1.5">
-                    <span className="material-symbols-outlined text-[16px] animate-spin">
-                      progress_activity
-                    </span>
-                    <span>Searching species...</span>
-                  </p>
-                )}
-
-                {speciesSearchError && (
-                  <p className="text-xs text-error">{speciesSearchError}</p>
-                )}
-
-                {!speciesSearching && speciesResults.length > 0 && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-                    {speciesResults.map((sp) => (
-                      <Link
-                        key={sp.id}
-                        to={`/species/${encodeURIComponent(sp.id)}`}
-                        className="p-2.5 rounded-xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/20 flex items-center gap-3 min-w-0 transition-colors"
-                      >
-                        {sp.photoUrl ? (
-                          <img
-                            src={sp.photoUrl}
-                            alt={sp.commonName}
-                            referrerPolicy="no-referrer"
-                            className="w-12 h-12 rounded-xl object-cover shrink-0 bg-surface-container"
-                          />
-                        ) : (
-                          <div className="w-12 h-12 rounded-xl bg-secondary-container/40 text-primary flex items-center justify-center shrink-0">
-                            <span className="material-symbols-outlined text-[20px]">eco</span>
-                          </div>
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <p className="font-label-md text-xs sm:text-sm font-semibold text-on-surface truncate">
-                            {sp.commonName}
-                          </p>
-                          <p className="text-[11px] italic text-on-surface-variant truncate">
-                            {sp.scientificName}
-                          </p>
-                        </div>
-                      </Link>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Nearby wildlife sightings when coordinates are present */}
-              {hasCoords && (
-                <section className="p-4 sm:p-5 rounded-2xl bg-surface-container-lowest border border-outline-variant/25 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <h2 className="font-headline-sm text-base text-on-surface font-bold">
-                        Recorded nearby on iNaturalist
-                      </h2>
-                      <p className="text-xs text-on-surface-variant mt-0.5">
-                        Real sightings logged around these coordinates.
-                      </p>
-                    </div>
-                  </div>
-
-                  {nearbyLoading && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 animate-pulse">
-                      {[0, 1, 2, 3].map((idx) => (
-                        <div key={idx} className="h-16 rounded-xl bg-surface-container-high" />
-                      ))}
-                    </div>
-                  )}
-
-                  {!nearbyLoading && nearbyError && (
-                    <div className="p-3 rounded-xl bg-error-container/25 border border-error/30 flex items-center justify-between gap-2 text-xs">
-                      <span className="text-on-surface">{nearbyError}</span>
-                      <button
-                        type="button"
-                        onClick={() => loadNearbySpecies()}
-                        className="px-3 py-1 rounded-full bg-primary text-on-primary font-semibold shrink-0"
-                      >
-                        Retry
-                      </button>
-                    </div>
-                  )}
-
-                  {!nearbyLoading && !nearbyError && nearbySpecies.length === 0 && (
-                    <p className="text-xs sm:text-sm text-on-surface-variant">
-                      No recent species sightings found in this area. Use the search box above to explore any species.
-                    </p>
-                  )}
-
-                  {!nearbyLoading && !nearbyError && nearbySpecies.length > 0 && (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      {nearbySpecies.map((item) => (
-                        <Link
-                          key={item.taxonId}
-                          to={`/species/${encodeURIComponent(`inat-${item.taxonId}`)}`}
-                          className="p-2.5 rounded-xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/20 flex items-center gap-3 min-w-0 transition-colors"
-                        >
-                          {item.photoUrl ? (
-                            <img
-                              src={item.photoUrl}
-                              alt={item.commonName}
-                              referrerPolicy="no-referrer"
-                              className="w-12 h-12 rounded-xl object-cover shrink-0 bg-surface-container"
-                            />
-                          ) : (
-                            <div className="w-12 h-12 rounded-xl bg-secondary-container/40 text-primary flex items-center justify-center shrink-0">
-                              <span className="material-symbols-outlined text-[20px]">pets</span>
-                            </div>
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <p className="font-label-md text-xs sm:text-sm font-semibold text-on-surface truncate">
-                              {item.commonName}
-                            </p>
-                            <p className="text-[11px] italic text-on-surface-variant truncate">
-                              {item.scientificName}
-                            </p>
-                            <p className="text-[11px] text-on-surface-variant tabular-nums mt-0.5">
-                              {item.observationsCount.toLocaleString()} sightings
-                            </p>
-                          </div>
-                        </Link>
-                      ))}
-                    </div>
-                  )}
-                </section>
-              )}
-            </div>
+            <PlaceSpeciesTab place={place} onNotify={setToast} />
           )}
 
           {/* TAB 4: My trip */}
           {activeTab === 'trip' && (
-            <div className="space-y-4">
-              <section className="p-4 sm:p-5 rounded-2xl bg-surface-container-lowest border border-outline-variant/25 shadow-sm space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="font-headline-sm text-base sm:text-lg text-on-surface font-bold">
-                      My trip planner
-                    </h2>
-                    <p className="text-xs text-on-surface-variant mt-0.5">
-                      Saved privately on this device for {place.name}.
-                    </p>
-                  </div>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="place-trip-date"
-                    className="block font-label-md text-xs font-semibold text-on-surface mb-1.5"
-                  >
-                    Planned visit date (optional)
-                  </label>
-                  <input
-                    id="place-trip-date"
-                    type="date"
-                    value={tripData.visitDate}
-                    onChange={(e) =>
-                      saveTripData({ ...tripData, visitDate: e.target.value })
-                    }
-                    className="w-full sm:w-auto px-3.5 py-2.5 min-h-[44px] rounded-xl bg-surface-container-low border border-outline-variant/40 text-base sm:text-sm text-on-surface focus:outline-none focus:ring-2 focus:ring-primary"
-                  />
-                </div>
-
-                <div className="space-y-2">
-                  <span className="block font-label-md text-xs font-semibold text-on-surface">
-                    Packing &amp; trip checklist
-                  </span>
-
-                  {tripData.checklist.length === 0 ? (
-                    <p className="text-xs text-on-surface-variant">
-                      Add items below to keep track of what to pack or check before your visit.
-                    </p>
-                  ) : (
-                    <ul className="space-y-2">
-                      {tripData.checklist.map((item) => (
-                        <li key={item.id}>
-                          <button
-                            type="button"
-                            onClick={() => handleToggleChecklistItem(item.id)}
-                            className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/20 flex items-center gap-2.5 text-left transition-colors"
-                          >
-                            <span
-                              className={`material-symbols-outlined text-[20px] shrink-0 ${
-                                item.done ? 'text-primary' : 'text-on-surface-variant'
-                              }`}
-                              aria-hidden="true"
-                            >
-                              {item.done ? 'check_box' : 'check_box_outline_blank'}
-                            </span>
-                            <span
-                              className={`text-sm flex-1 min-w-0 break-words ${
-                                item.done
-                                  ? 'line-through text-on-surface-variant'
-                                  : 'text-on-surface'
-                              }`}
-                            >
-                              {item.text}
-                            </span>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-
-                  <form onSubmit={handleAddChecklistItem} className="flex gap-2 pt-1">
-                    <input
-                      type="text"
-                      value={newChecklistItem}
-                      onChange={(e) => setNewChecklistItem(e.target.value)}
-                      maxLength={120}
-                      placeholder="Add item to pack or check..."
-                      aria-label="Add checklist item"
-                      className="flex-1 min-w-0 px-3.5 py-2 min-h-[44px] rounded-xl bg-surface-container-low border border-outline-variant/40 text-base sm:text-sm text-on-surface focus:outline-none focus:ring-2 focus:ring-primary"
-                    />
-                    <button
-                      type="submit"
-                      disabled={!newChecklistItem.trim()}
-                      className="px-4 py-2 min-h-[44px] rounded-full bg-primary text-on-primary text-xs sm:text-sm font-semibold disabled:opacity-50 shrink-0"
-                    >
-                      Add
-                    </button>
-                  </form>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="place-trip-notes"
-                    className="block font-label-md text-xs font-semibold text-on-surface mb-1.5"
-                  >
-                    Trip notes
-                  </label>
-                  <textarea
-                    id="place-trip-notes"
-                    rows={3}
-                    maxLength={2000}
-                    value={tripData.notes}
-                    onChange={(e) =>
-                      saveTripData({ ...tripData, notes: e.target.value })
-                    }
-                    placeholder="Gate timings, permit numbers, driver contact, or species you hope to see..."
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 text-base sm:text-sm text-on-surface focus:outline-none focus:ring-2 focus:ring-primary resize-y"
-                  />
-                </div>
-              </section>
-            </div>
+            <PlaceTripTab
+              place={place}
+              initialTripId={searchParams.get('tripId')}
+              onGoToSpeciesTab={() => setActiveTab('species')}
+              onNotify={setToast}
+            />
           )}
 
           {/* Mandatory Footer Disclaimer */}
-          <footer className="p-4 rounded-2xl bg-surface-container-low border border-outline-variant/25 text-xs text-on-surface-variant leading-relaxed print-avoid-break">
+          <div
+            role="note"
+            className="p-4 rounded-2xl bg-surface-container-low border border-outline-variant/25 text-xs text-on-surface-variant leading-relaxed print-avoid-break"
+          >
             {PLACE_DISCLAIMER}
-          </footer>
+          </div>
         </article>
       )}
     </div>

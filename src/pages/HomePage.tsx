@@ -28,6 +28,12 @@ import {
   HomeGroupPreview,
   fetchMyGroupsWithLatestPost,
 } from '../services/groupsService';
+import { Avatar } from '../components/common/Avatar';
+import {
+  FeaturedPhoto,
+  fetchPhotoOfTheDay,
+  formatFeaturedDate,
+} from '../services/photoOfTheDayService';
 
 export const HomePage: React.FC = () => {
   const navigate = useNavigate();
@@ -76,6 +82,12 @@ export const HomePage: React.FC = () => {
   const [myGroups, setMyGroups] = useState<HomeGroupPreview[]>([]);
   const [myGroupsLoading, setMyGroupsLoading] = useState(false);
   const [myGroupsError, setMyGroupsError] = useState<string | null>(null);
+
+  // "Photo of the Day" state
+  const [photoOfTheDay, setPhotoOfTheDay] = useState<FeaturedPhoto | null>(null);
+  const [photoOfTheDayLoading, setPhotoOfTheDayLoading] = useState(true);
+  const [photoOfTheDayError, setPhotoOfTheDayError] = useState<string | null>(null);
+  const [photoImgFailed, setPhotoImgFailed] = useState(false);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -203,6 +215,25 @@ export const HomePage: React.FC = () => {
   useEffect(() => {
     loadMyGroups();
   }, [loadMyGroups]);
+
+  const loadPhotoOfTheDay = useCallback(async () => {
+    setPhotoOfTheDayLoading(true);
+    setPhotoOfTheDayError(null);
+    setPhotoImgFailed(false);
+    try {
+      const result = await fetchPhotoOfTheDay();
+      setPhotoOfTheDay(result);
+    } catch (err: any) {
+      setPhotoOfTheDayError(err?.message || 'Could not load Photo of the Day.');
+      setPhotoOfTheDay(null);
+    } finally {
+      setPhotoOfTheDayLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadPhotoOfTheDay();
+  }, [loadPhotoOfTheDay]);
 
   const handleCompleteDueCare = useCallback(
     async (reminder: DueCareReminderItem) => {
@@ -616,6 +647,147 @@ export const HomePage: React.FC = () => {
             )}
           </section>
         )}
+
+      {/* PHOTO OF THE DAY CARD (hidden when no row returned) */}
+      {(photoOfTheDayLoading || photoOfTheDayError || photoOfTheDay) && (
+        <section
+          aria-label="Photo of the Day"
+          className="px-3 sm:px-margin py-space-xs"
+        >
+          {photoOfTheDayLoading ? (
+            <div
+              className="rounded-3xl bg-surface-container-lowest border border-outline-variant/25 overflow-hidden animate-pulse"
+              aria-label="Loading Photo of the Day"
+            >
+              <div className="w-full aspect-[4/3] sm:aspect-[16/9] max-h-80 bg-surface-container-high" />
+              <div className="p-4 sm:p-5 space-y-2.5">
+                <div className="h-3.5 w-32 rounded bg-surface-container-high" />
+                <div className="h-6 w-2/3 rounded bg-surface-container-high" />
+                <div className="h-4 w-1/3 rounded bg-surface-container-high" />
+                <div className="h-10 w-36 rounded-full bg-surface-container-high mt-2" />
+              </div>
+            </div>
+          ) : photoOfTheDayError ? (
+            <div className="p-4 rounded-2xl bg-error-container/25 border border-error/40 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                <span className="material-symbols-outlined text-[20px] text-error shrink-0 mt-0.5">
+                  error
+                </span>
+                <p className="font-body-sm text-body-sm text-error">
+                  {photoOfTheDayError}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={loadPhotoOfTheDay}
+                className="px-4 min-h-[44px] rounded-full bg-error text-on-error font-label-md text-xs font-bold shrink-0"
+              >
+                Retry
+              </button>
+            </div>
+          ) : (
+            photoOfTheDay && (
+              <article className="rounded-3xl bg-surface-container-lowest border border-outline-variant/25 shadow-sm overflow-hidden">
+                <Link
+                  to="/photo-of-the-day"
+                  className="block w-full aspect-[4/3] sm:aspect-[16/9] max-h-[380px] bg-surface-container overflow-hidden group"
+                >
+                  {photoOfTheDay.photoUrl && !photoImgFailed ? (
+                    <img
+                      src={photoOfTheDay.photoUrl}
+                      alt={`${photoOfTheDay.speciesName} photographed by ${photoOfTheDay.username}`}
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                      onError={() => setPhotoImgFailed(true)}
+                      className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-500"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-on-surface-variant bg-surface-container">
+                      <span className="material-symbols-outlined text-[44px]" aria-hidden="true">
+                        photo_camera
+                      </span>
+                    </div>
+                  )}
+                </Link>
+
+                <div className="p-4 sm:p-5 space-y-3 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-secondary">
+                      Photo of the Day
+                      {photoOfTheDay.featureDate
+                        ? ` · ${formatFeaturedDate(photoOfTheDay.featureDate)}`
+                        : ''}
+                    </span>
+                    <Link
+                      to="/photo-of-the-day/archive"
+                      className="text-xs font-semibold text-primary hover:underline min-h-[32px] inline-flex items-center"
+                    >
+                      Past photos
+                    </Link>
+                  </div>
+
+                  <div className="space-y-0.5 min-w-0">
+                    <h2 className="font-headline-sm sm:font-headline-md text-on-surface font-bold break-words">
+                      {photoOfTheDay.speciesName}
+                    </h2>
+                    {photoOfTheDay.scientificName && (
+                      <p className="text-xs sm:text-sm italic text-on-surface-variant break-words">
+                        {photoOfTheDay.scientificName}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                    <Link
+                      to={`/u/${encodeURIComponent(photoOfTheDay.username)}`}
+                      className="inline-flex items-center gap-2 min-w-0 group min-h-[36px]"
+                    >
+                      <Avatar
+                        src={photoOfTheDay.avatarUrl}
+                        name={photoOfTheDay.username}
+                        alt={photoOfTheDay.username}
+                        size="sm"
+                      />
+                      <span className="text-xs sm:text-sm font-semibold text-on-surface group-hover:text-primary transition-colors truncate">
+                        @{photoOfTheDay.username}
+                      </span>
+                    </Link>
+
+                    {photoOfTheDay.placeLabel && (
+                      <span className="inline-flex items-center gap-1 text-xs text-on-surface-variant min-w-0">
+                        <span className="material-symbols-outlined text-[15px] text-secondary shrink-0" aria-hidden="true">
+                          location_on
+                        </span>
+                        <span className="truncate max-w-[220px] sm:max-w-xs">
+                          {photoOfTheDay.placeLabel}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+
+                  {photoOfTheDay.caption && (
+                    <p className="font-body-sm text-xs sm:text-sm text-on-surface-variant line-clamp-2 leading-relaxed">
+                      {photoOfTheDay.caption}
+                    </p>
+                  )}
+
+                  <div className="pt-1">
+                    <Link
+                      to="/photo-of-the-day"
+                      className="min-h-[44px] px-5 py-2.5 rounded-full bg-primary text-on-primary font-label-md text-xs sm:text-sm font-semibold shadow-sm hover:opacity-95 inline-flex items-center gap-1.5"
+                    >
+                      <span>See full photo</span>
+                      <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                        arrow_forward
+                      </span>
+                    </Link>
+                  </div>
+                </div>
+              </article>
+            )
+          )}
+        </section>
+      )}
 
       {/* YOUR GROUPS CARD */}
       <section aria-label="Your groups" className="px-3 sm:px-margin py-space-xs">

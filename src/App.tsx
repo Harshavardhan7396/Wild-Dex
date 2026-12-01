@@ -59,6 +59,9 @@ const GroupsPage = lazyWithRetry(() => import('./pages/GroupsPage').then((m) => 
 const GroupDetailPage = lazyWithRetry(() => import('./pages/GroupDetailPage').then((m) => ({ default: m.GroupDetailPage })));
 const PlacesPage = lazyWithRetry(() => import('./pages/PlacesPage').then((m) => ({ default: m.PlacesPage })));
 const PlaceDetailPage = lazyWithRetry(() => import('./pages/PlaceDetailPage').then((m) => ({ default: m.PlaceDetailPage })));
+const MyTripsPage = lazyWithRetry(() => import('./pages/MyTripsPage').then((m) => ({ default: m.MyTripsPage })));
+const PhotoOfTheDayPage = lazyWithRetry(() => import('./pages/PhotoOfTheDayPage').then((m) => ({ default: m.PhotoOfTheDayPage })));
+const PhotoArchivePage = lazyWithRetry(() => import('./pages/PhotoArchivePage').then((m) => ({ default: m.PhotoArchivePage })));
 const AdminPage = lazyWithRetry(() => import('./pages/AdminPage').then((m) => ({ default: m.AdminPage })));
 
 import { AuthProvider, useAuth } from './contexts/AuthContext';
@@ -255,6 +258,9 @@ function AppRoutesWithBoundary() {
             <Route path="/groups/:slug" element={<GroupDetailPage />} />
             <Route path="/places" element={<PlacesPage />} />
             <Route path="/places/:slug" element={<PlaceDetailPage />} />
+            <Route path="/my-trips" element={<MyTripsPage />} />
+            <Route path="/photo-of-the-day" element={<PhotoOfTheDayPage />} />
+            <Route path="/photo-of-the-day/archive" element={<PhotoArchivePage />} />
             <Route path="/invite" element={<InviteFriendsPage />} />
             <Route path="/shared-collection" element={<SharedCollectionPage />} />
             <Route path="/shared-collection/:albumId" element={<SharedCollectionPage />} />

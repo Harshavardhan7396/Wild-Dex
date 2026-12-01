@@ -48,6 +48,7 @@ export const ALL_NAV_ITEMS: NavItem[] = [
   { to: '/messages', label: 'Messages', icon: 'chat', tier: 'drawer' },
   { to: '/people', label: 'People', icon: 'person_search', tier: 'more' },
   { to: '/places', label: 'Forest Guide', icon: 'park', tier: 'more' },
+  { to: '/photo-of-the-day', label: 'Photo of the Day', icon: 'photo_camera', tier: 'more' },
   { to: '/shared-collection', label: 'Shared Collection', icon: 'group_work', tier: 'more' },
   { to: '/leaderboard', label: 'Weekly Challenge', icon: 'trophy', tier: 'more' },
   { to: '/profile', label: 'Profile', icon: 'person', tier: 'account' },
@@ -525,9 +526,9 @@ export const Header: React.FC<HeaderProps> = ({
               to="/scan"
               data-tour="nav-scan"
               aria-label="AI Scanner"
-              className="inline-flex items-center justify-center gap-1 md:gap-1.5 min-h-[40px] md:min-h-0 px-2.5 md:px-3.5 py-1.5 rounded-full bg-tertiary text-on-tertiary font-label-md text-[11px] sm:text-label-md shadow-sm hover:opacity-95 active:scale-95 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface shrink-0 whitespace-nowrap"
+              className="hidden md:inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-full bg-tertiary text-on-tertiary font-label-md text-label-md shadow-sm hover:opacity-95 active:scale-95 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-surface shrink-0 whitespace-nowrap"
             >
-              <span className="material-symbols-outlined text-[16px] md:text-[18px]" aria-hidden="true">
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                 document_scanner
               </span>
               <span>AI Scanner</span>

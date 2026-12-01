@@ -39,6 +39,15 @@ import {
   getAskCategoryMeta,
   listNewestOpenQuestions,
 } from '../services/askService';
+import { NominateConfirmModal } from '../components/photo/NominateConfirmModal';
+import {
+  fetchFeaturedDatesForPosts,
+  fetchMyNominatedPostIds,
+  formatFeaturedDate,
+  isPostEligibleForContest,
+  nominatePost,
+  withdrawNomination,
+} from '../services/photoOfTheDayService';
 
 const REPORT_REASONS = [
   'Spam or misleading',
@@ -74,6 +83,19 @@ export const FeedPage: React.FC = () => {
   const [followBusyUserIds, setFollowBusyUserIds] = useState<Record<string, boolean>>({});
   const [confirmDeletePostId, setConfirmDeletePostId] = useState<string | null>(null);
   const [deleteBusyPostId, setDeleteBusyPostId] = useState<string | null>(null);
+
+  // Photo of the Day nomination & featured state
+  const [featuredByPostId, setFeaturedByPostId] = useState<Record<string, string>>({});
+  const [nominatedPostIds, setNominatedPostIds] = useState<Set<string>>(() => new Set());
+  const [openMenuPostId, setOpenMenuPostId] = useState<string | null>(null);
+  const [nominationBusyIds, setNominationBusyIds] = useState<Record<string, boolean>>({});
+  const [nominationErrors, setNominationErrors] = useState<Record<string, string | null>>({});
+  const [nominationLastAction, setNominationLastAction] = useState<
+    Record<string, 'enter' | 'withdraw'>
+  >({});
+  const [nominateConfirmPost, setNominateConfirmPost] = useState<CommunityPost | null>(null);
+  const [nominateModalBusy, setNominateModalBusy] = useState(false);
+  const [nominateModalError, setNominateModalError] = useState<string | null>(null);
 
   // Comments state
   const [expandedComments, setExpandedComments] = useState<Record<string, boolean>>({});
@@ -294,6 +316,52 @@ export const FeedPage: React.FC = () => {
       cancelled = true;
     };
   }, [authLoading, currentUser?.id]);
+
+  // Load featured_photos & own photo_nominations for visible feed posts
+  const feedPostIdsKey = useMemo(() => posts.map((p) => p.id).join(','), [posts]);
+
+  useEffect(() => {
+    if (!currentUser || posts.length === 0) {
+      setFeaturedByPostId({});
+      if (!currentUser) setNominatedPostIds(new Set());
+      return;
+    }
+
+    let cancelled = false;
+    const ids = posts.map((p) => p.id);
+    Promise.all([fetchFeaturedDatesForPosts(ids), fetchMyNominatedPostIds()])
+      .then(([featuredMap, nominatedSet]) => {
+        if (cancelled) return;
+        setFeaturedByPostId(featuredMap);
+        setNominatedPostIds(nominatedSet);
+      })
+      .catch((err) => {
+        console.warn('Could not load Photo of the Day status for feed:', err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id, feedPostIdsKey]);
+
+  // Close post ⋯ menu on outside click or Escape
+  useEffect(() => {
+    if (!openMenuPostId) return;
+    const handleClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-post-menu-container]')) return;
+      setOpenMenuPostId(null);
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenuPostId(null);
+    };
+    document.addEventListener('mousedown', handleClick);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleClick);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [openMenuPostId]);
 
   const handleRetryFeed = async () => {
     try {
@@ -703,6 +771,76 @@ export const FeedPage: React.FC = () => {
       showToast(err?.message || 'Could not delete post.');
     } finally {
       setDeleteBusyPostId(null);
+    }
+  };
+
+  // Photo of the Day nomination handlers
+  const handleOpenNominateConfirm = (post: CommunityPost) => {
+    setOpenMenuPostId(null);
+    setNominateModalError(null);
+    setNominationErrors((prev) => ({ ...prev, [post.id]: null }));
+    setNominateConfirmPost(post);
+  };
+
+  const handleConfirmNominate = async (targetPost?: CommunityPost) => {
+    const post = targetPost || nominateConfirmPost;
+    if (!post || nominateModalBusy || nominationBusyIds[post.id]) return;
+
+    setNominateModalBusy(true);
+    setNominationBusyIds((prev) => ({ ...prev, [post.id]: true }));
+    setNominateModalError(null);
+    setNominationErrors((prev) => ({ ...prev, [post.id]: null }));
+    setNominationLastAction((prev) => ({ ...prev, [post.id]: 'enter' }));
+
+    try {
+      await nominatePost(post.id);
+      setNominatedPostIds((prev) => {
+        const next = new Set(prev);
+        next.add(post.id);
+        return next;
+      });
+      setNominateConfirmPost(null);
+      setOpenMenuPostId(null);
+      showToast('Entered in Photo of the Day');
+    } catch (err: any) {
+      const msg = err?.message || 'Could not enter this photo.';
+      setNominateModalError(msg);
+      setNominationErrors((prev) => ({ ...prev, [post.id]: msg }));
+    } finally {
+      setNominateModalBusy(false);
+      setNominationBusyIds((prev) => ({ ...prev, [post.id]: false }));
+    }
+  };
+
+  const handleWithdrawNomination = async (post: CommunityPost) => {
+    if (nominationBusyIds[post.id]) return;
+
+    setNominationBusyIds((prev) => ({ ...prev, [post.id]: true }));
+    setNominationErrors((prev) => ({ ...prev, [post.id]: null }));
+    setNominationLastAction((prev) => ({ ...prev, [post.id]: 'withdraw' }));
+
+    try {
+      await withdrawNomination(post.id);
+      setNominatedPostIds((prev) => {
+        const next = new Set(prev);
+        next.delete(post.id);
+        return next;
+      });
+      setOpenMenuPostId(null);
+      showToast('Entry withdrawn');
+    } catch (err: any) {
+      const msg = err?.message || 'Could not withdraw this entry.';
+      setNominationErrors((prev) => ({ ...prev, [post.id]: msg }));
+    } finally {
+      setNominationBusyIds((prev) => ({ ...prev, [post.id]: false }));
+    }
+  };
+
+  const handleRetryNomination = (post: CommunityPost) => {
+    if (nominationLastAction[post.id] === 'withdraw') {
+      handleWithdrawNomination(post);
+    } else {
+      handleConfirmNominate(post);
     }
   };
 
@@ -1266,6 +1404,29 @@ export const FeedPage: React.FC = () => {
             const isRequestedAuthor = requestedIds.includes(post.userId) && !isFollowingAuthor;
             const commentsOpen = Boolean(expandedComments[post.id]);
             const postComments = commentsByPost[post.id] || [];
+            const featuredDate = featuredByPostId[post.id];
+            const isNominated = nominatedPostIds.has(post.id);
+            const isEligibleContest = isPostEligibleForContest({
+              isOwnPost,
+              visibility: post.visibility,
+              photoUrl: post.photoUrl,
+              photoPath: post.photoPath,
+              createdAt: post.createdAt,
+            });
+            const hasContestPhoto = Boolean(
+              (post.photoUrl || '').trim() || (post.photoPath || '').trim()
+            );
+            const showContestMenuEntry = Boolean(
+              isOwnPost &&
+                (featuredDate ||
+                  (post.visibility === 'public' &&
+                    hasContestPhoto &&
+                    (isEligibleContest || isNominated)))
+            );
+            const menuOpen = openMenuPostId === post.id;
+            const postNominationError = nominationErrors[post.id];
+            const postNominationBusy = Boolean(nominationBusyIds[post.id]);
+            const isAccountPublic = userProfile?.isPublic !== false;
 
             return (
               <article
@@ -1316,7 +1477,7 @@ export const FeedPage: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Follow / Delete / Report actions */}
+                  {/* Follow / ⋯ / Report actions */}
                   <div className="flex items-center gap-1.5 shrink-0">
                     {!isOwnPost && (
                       <button
@@ -1340,16 +1501,132 @@ export const FeedPage: React.FC = () => {
                     )}
 
                     {isOwnPost ? (
-                      <button
-                        type="button"
-                        aria-label="Delete post"
-                        onClick={() =>
-                          setConfirmDeletePostId((prev) => (prev === post.id ? null : post.id))
-                        }
-                        className="w-8 h-8 rounded-full flex items-center justify-center text-on-surface-variant hover:text-error hover:bg-error-container/30 transition-colors"
-                      >
-                        <span className="material-symbols-outlined text-[19px]">delete</span>
-                      </button>
+                      <div className="relative" data-post-menu-container>
+                        <button
+                          type="button"
+                          aria-label="Post options"
+                          aria-expanded={menuOpen}
+                          aria-haspopup="menu"
+                          onClick={() =>
+                            setOpenMenuPostId((prev) => (prev === post.id ? null : post.id))
+                          }
+                          className="w-9 h-9 rounded-full flex items-center justify-center text-on-surface-variant hover:text-on-surface hover:bg-surface-container transition-colors"
+                        >
+                          <span className="material-symbols-outlined text-[20px]">
+                            more_horiz
+                          </span>
+                        </button>
+
+                        {menuOpen && (
+                          <div
+                            role="menu"
+                            className="absolute right-0 top-full mt-1.5 w-64 rounded-2xl bg-surface-container-lowest border border-outline-variant/30 shadow-xl p-2 z-30 space-y-1.5"
+                          >
+                            {showContestMenuEntry && (
+                              <div className="space-y-1.5 pb-1 border-b border-outline-variant/20">
+                                {postNominationError && (
+                                  <div
+                                    role="alert"
+                                    className="p-2 rounded-xl bg-error-container/30 border border-error/35 space-y-1.5"
+                                  >
+                                    <p className="font-body-sm text-xs text-error font-medium break-words">
+                                      {postNominationError}
+                                    </p>
+                                    <button
+                                      type="button"
+                                      disabled={postNominationBusy}
+                                      onClick={() => handleRetryNomination(post)}
+                                      className="px-3 py-1 rounded-full bg-error text-on-error font-label-sm text-xs font-semibold disabled:opacity-60"
+                                    >
+                                      {postNominationBusy ? 'Retrying...' : 'Retry'}
+                                    </button>
+                                  </div>
+                                )}
+
+                                {featuredDate ? (
+                                  <div className="px-2.5 py-2 rounded-xl bg-primary/10 text-primary flex items-center gap-2 text-xs font-semibold">
+                                    <span
+                                      className="material-symbols-outlined text-[16px] shrink-0"
+                                      aria-hidden="true"
+                                    >
+                                      photo_camera
+                                    </span>
+                                    <span>
+                                      Featured on {formatFeaturedDate(featuredDate)}
+                                    </span>
+                                  </div>
+                                ) : !isAccountPublic && !isNominated ? (
+                                  <div className="px-2.5 py-2 rounded-xl bg-surface-container text-on-surface-variant text-xs flex items-center gap-2">
+                                    <span
+                                      className="material-symbols-outlined text-[16px] shrink-0"
+                                      aria-hidden="true"
+                                    >
+                                      lock
+                                    </span>
+                                    <span>Switch to a public account to enter</span>
+                                  </div>
+                                ) : isNominated ? (
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    disabled={postNominationBusy}
+                                    onClick={() => handleWithdrawNomination(post)}
+                                    className="w-full px-3 py-2 rounded-xl bg-secondary-container/70 hover:bg-secondary-container text-on-secondary-container text-left text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-60"
+                                  >
+                                    <span
+                                      className="material-symbols-outlined text-[17px] shrink-0"
+                                      aria-hidden="true"
+                                    >
+                                      photo_camera
+                                    </span>
+                                    <span>
+                                      {postNominationBusy
+                                        ? 'Updating...'
+                                        : 'Entered. Tap to withdraw'}
+                                    </span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    disabled={postNominationBusy}
+                                    onClick={() => handleOpenNominateConfirm(post)}
+                                    className="w-full px-3 py-2 rounded-xl hover:bg-surface-container text-on-surface text-left text-xs font-semibold flex items-center gap-2 transition-colors disabled:opacity-60"
+                                  >
+                                    <span
+                                      className="material-symbols-outlined text-[17px] text-primary shrink-0"
+                                      aria-hidden="true"
+                                    >
+                                      photo_camera
+                                    </span>
+                                    <span>Enter in Photo of the Day</span>
+                                  </button>
+                                )}
+                              </div>
+                            )}
+
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setOpenMenuPostId(null);
+                                setConfirmDeletePostId((prev) =>
+                                  prev === post.id ? null : post.id
+                                );
+                              }}
+                              className="w-full px-3 py-2 rounded-xl hover:bg-error-container/25 text-error text-left text-xs font-semibold flex items-center gap-2 transition-colors"
+                            >
+                              <span
+                                className="material-symbols-outlined text-[17px] shrink-0"
+                                aria-hidden="true"
+                              >
+                                delete
+                              </span>
+                              <span>Delete post</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     ) : (
                       <button
                         type="button"
@@ -1362,6 +1639,26 @@ export const FeedPage: React.FC = () => {
                     )}
                   </div>
                 </div>
+
+                {/* Inline Nomination Error with Retry (when menu is closed) */}
+                {isOwnPost && postNominationError && !menuOpen && (
+                  <div
+                    role="alert"
+                    className="p-2.5 rounded-xl bg-error-container/30 border border-error/35 space-y-2"
+                  >
+                    <p className="font-body-sm text-xs text-error font-medium break-words">
+                      {postNominationError}
+                    </p>
+                    <button
+                      type="button"
+                      disabled={postNominationBusy}
+                      onClick={() => handleRetryNomination(post)}
+                      className="px-3 py-1 rounded-full bg-error text-on-error font-label-sm text-xs font-semibold disabled:opacity-60"
+                    >
+                      {postNominationBusy ? 'Retrying...' : 'Retry'}
+                    </button>
+                  </div>
+                )}
 
                 {/* Inline Delete Confirmation */}
                 {confirmDeletePostId === post.id && (
@@ -1386,6 +1683,21 @@ export const FeedPage: React.FC = () => {
                         {deleteBusyPostId === post.id ? 'Deleting...' : 'Delete'}
                       </button>
                     </div>
+                  </div>
+                )}
+
+                {/* Featured Photo of the Day Label (camera icon + text only) */}
+                {featuredDate && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-primary/12 text-primary font-label-sm text-xs font-semibold">
+                      <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                        photo_camera
+                      </span>
+                      <span>Photo of the Day</span>
+                    </span>
+                    <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-surface-container text-on-surface-variant font-label-sm text-xs font-medium">
+                      Featured on {formatFeaturedDate(featuredDate)}
+                    </span>
                   </div>
                 )}
 
@@ -1735,6 +2047,18 @@ export const FeedPage: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Photo of the Day Entry Confirmation Dialog */}
+      <NominateConfirmModal
+        open={Boolean(nominateConfirmPost)}
+        speciesName={nominateConfirmPost?.speciesName}
+        busy={nominateModalBusy}
+        error={nominateModalError}
+        onCancel={() => {
+          if (!nominateModalBusy) setNominateConfirmPost(null);
+        }}
+        onConfirm={() => handleConfirmNominate()}
+      />
     </div>
   );
 };

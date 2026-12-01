@@ -8,7 +8,6 @@ import {
 } from '../services/scannerService';
 import {
   SCANNER_SYSTEM_INSTRUCTION,
-  GEMINI_SCANNER_MODEL,
   ScannerTestCase,
 } from '../config/scannerPrompt';
 import { supabase } from '../lib/supabase';
@@ -69,7 +68,9 @@ export const ScannerPage: React.FC = () => {
   const mediaStreamRef = useRef<MediaStream | null>(null);
 
   // Camera & hardware states
+  const isMountedRef = useRef(true);
   const [hasCamera, setHasCamera] = useState(false);
+  const [cameraStatus, setCameraStatus] = useState<'starting' | 'active' | 'off'>('starting');
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [torchOn, setTorchOn] = useState(false);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
@@ -78,7 +79,7 @@ export const ScannerPage: React.FC = () => {
   // Scanning & AI states
   const [isScanning, setIsScanning] = useState(false);
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
-  const [scanStep, setScanStep] = useState<string>('Initializing sensor...');
+  const [scanStep, setScanStep] = useState<string>('Starting WildDex AI...');
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
   const [showResult, setShowResult] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
@@ -179,12 +180,67 @@ export const ScannerPage: React.FC = () => {
     });
   };
 
-  // Initialize camera with getUserMedia
-  const initCamera = useCallback(async () => {
-    setCameraError(null);
+  // Clear any saved preview image from state, localStorage and sessionStorage on open
+  useEffect(() => {
+    setCapturedImage(null);
+    setRetryImagePayload(null);
+    setScanResult(null);
+    setShowResult(false);
+    setScanError(null);
+
+    if (typeof window !== 'undefined') {
+      const knownPreviewKeys = [
+        'wilddex_scanner_preview',
+        'wilddex_scan_preview',
+        'wilddex_captured_image',
+        'scanner_preview',
+        'scan_preview',
+        'capturedImage',
+      ];
+      for (const storage of [window.localStorage, window.sessionStorage]) {
+        try {
+          for (const key of knownPreviewKeys) {
+            storage.removeItem(key);
+          }
+          for (let i = storage.length - 1; i >= 0; i--) {
+            const k = storage.key(i);
+            if (
+              k &&
+              (/scan.*preview/i.test(k) ||
+                /preview.*scan/i.test(k) ||
+                /captured.*image/i.test(k) ||
+                /scanner.*image/i.test(k))
+            ) {
+              storage.removeItem(k);
+            }
+          }
+        } catch {
+          // Ignore storage access errors
+        }
+      }
+    }
+  }, []);
+
+  const stopCameraStream = useCallback(() => {
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
     }
+    if (videoRef.current) {
+      const existingSrc = videoRef.current.srcObject;
+      if (existingSrc && typeof (existingSrc as MediaStream).getTracks === 'function') {
+        (existingSrc as MediaStream).getTracks().forEach((track) => track.stop());
+      }
+      videoRef.current.srcObject = null;
+    }
+  }, []);
+
+  // Initialize camera with getUserMedia
+  const initCamera = useCallback(async () => {
+    setCameraStatus('starting');
+    setCameraError(null);
+    setHasCamera(false);
+    stopCameraStream();
 
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -200,34 +256,49 @@ export const ScannerPage: React.FC = () => {
         audio: false,
       });
 
+      if (!isMountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
       mediaStreamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         videoRef.current.play().catch(() => {});
       }
       setHasCamera(true);
+      setCameraStatus('active');
       setCameraError(null);
     } catch (err: any) {
       console.warn('Camera initialization error:', err);
+      if (!isMountedRef.current) return;
       setHasCamera(false);
+      setCameraStatus('off');
       if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
-        setCameraError('Camera permission was denied. Please allow camera access in browser permissions or upload a photo.');
+        setCameraError('Camera is off. Allow camera access, or upload a photo');
       } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
-        setCameraError('No physical camera device detected on this system. You can upload a photo from your gallery below.');
+        setCameraError('Camera is off. Allow camera access, or upload a photo');
       } else {
-        setCameraError('Camera stream unavailable in this sandbox. Use photo upload for instant identification.');
+        setCameraError('Camera is off. Allow camera access, or upload a photo');
       }
     }
-  }, [facingMode]);
+  }, [facingMode, stopCameraStream]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     initCamera();
-    return () => {
-      if (mediaStreamRef.current) {
-        mediaStreamRef.current.getTracks().forEach((track) => track.stop());
-      }
+
+    const handlePageHide = () => {
+      stopCameraStream();
     };
-  }, [initCamera]);
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      isMountedRef.current = false;
+      window.removeEventListener('pagehide', handlePageHide);
+      stopCameraStream();
+    };
+  }, [initCamera, stopCameraStream]);
 
   // Ensure stream stays bound to video ref when camera is enabled
   useEffect(() => {
@@ -316,7 +387,7 @@ export const ScannerPage: React.FC = () => {
       setScanStep('Compressing photo to 768px maximum...');
       await new Promise((r) => setTimeout(r, 200));
 
-      setScanStep('Analyzing specimen photo with AI...');
+      setScanStep('WildDex AI is analyzing this photo...');
       const enrichedResult = await scanSpecimenImage(imageDataUrl, mode.toLowerCase(), testCaseIdToRun);
 
       setScanStep('Finding more photos and information...');
@@ -328,7 +399,7 @@ export const ScannerPage: React.FC = () => {
       if (enrichedResult.notASpecies) {
         showToast('Not an animal or plant');
       } else if (enrichedResult.confidence < 0.6) {
-        showToast('Not sure, try a clearer photo');
+        showToast('WildDex AI is not sure about this photo');
       } else {
         showToast(`Identified ${enrichedResult.commonName} (${(enrichedResult.confidence * 100).toFixed(0)}% sure)`);
       }
@@ -370,14 +441,13 @@ export const ScannerPage: React.FC = () => {
       }
     }
 
-    // Fallback image if camera stream is blank
+    // Use uploaded/captured photo from this visit if camera stream is unavailable
     if (!imgData) {
       if (capturedImage) {
         imgData = capturedImage;
       } else {
-        imgData =
-          'https://lh3.googleusercontent.com/aida-public/AB6AXuCVwHQkFS0U8H3_S7YeJ3rB9lracVYKKvv2XuW5cgRds_6BaT8ewOz9wI0d5rX2OmMHxLNLbcusyZJnF0M9qUlqAW16SD8xMkJjmZn6FHfI9uwgy80d4abnPGfRZYSOZo2LcbMDNcx88Itd-RbsTPCDFOm6N-xGzcpWPGpyz7Iwlj6BFCazsRmHMCKa4vWw3HfoorFP2YKwWmYqQbO6rVn6n-_lpDQOoYEWxUYbNGei8xgttVlxI_JgdQ';
-        setCapturedImage(imgData);
+        showToast('Camera is off. Allow camera access, or upload a photo');
+        return;
       }
     }
 
@@ -411,6 +481,7 @@ export const ScannerPage: React.FC = () => {
       };
       reader.readAsDataURL(file);
     }
+    e.target.value = '';
   };
 
   // Switch to a canonical test case
@@ -484,7 +555,11 @@ export const ScannerPage: React.FC = () => {
         const sourceImage =
           capturedImage ||
           (scanResult.enrichedPhotos && scanResult.enrichedPhotos[0]) ||
-          'https://lh3.googleusercontent.com/aida-public/AB6AXuDTp4wz_G-5zP2-JqUf7VbLzK1E9B12sQ3_X6t8M9nO0pQrStUvWxYz';
+          '';
+
+        if (!sourceImage) {
+          throw new Error('No photo available to save. Take or upload a photo first.');
+        }
 
         jpegBlob = await compressImageToJpegBlob(sourceImage, 1024);
       } catch (compressErr: any) {
@@ -630,16 +705,14 @@ export const ScannerPage: React.FC = () => {
             <span className="material-symbols-outlined text-[20px]">close</span>
           </button>
 
-          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-inverse-surface/80 backdrop-blur-md text-inverse-on-surface shadow-md">
-            <span className="w-2 h-2 rounded-full bg-secondary-fixed animate-ping"></span>
+          <div className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full bg-inverse-surface/80 backdrop-blur-md text-inverse-on-surface shadow-md whitespace-nowrap shrink-0">
+            <span className="w-2 h-2 rounded-full bg-secondary-fixed animate-ping shrink-0"></span>
             <span className="font-label-sm text-label-sm text-secondary-fixed tracking-wide font-semibold">
-              AI SENSOR
+              WildDex AI
             </span>
-            <span className="text-outline-variant font-label-sm">•</span>
-            <span className="text-[11px] text-primary-fixed font-mono font-medium">{GEMINI_SCANNER_MODEL}</span>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
             {/* Test Cases Runner Button */}
             <button
               aria-label="Inspect 5 System Test Cases"
@@ -685,66 +758,81 @@ export const ScannerPage: React.FC = () => {
       </div>
 
       {/* VIEWFINDER CANVAS CONTAINER */}
-      <div className="relative w-full aspect-[4/5] sm:aspect-[16/10] max-h-[460px] rounded-3xl overflow-hidden mx-auto shadow-2xl bg-black border border-outline-variant/20">
-        {/* Live camera stream video element - persistently mounted with absolute fill */}
-        <video
-          ref={videoRef}
-          autoPlay
-          playsInline
-          muted
-          className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 z-0 ${
-            hasCamera && !capturedImage ? 'opacity-100' : 'opacity-0 pointer-events-none'
-          }`}
-        />
-
-        {/* Captured image display or fallback backdrop */}
-        {capturedImage ? (
-          <img
-            src={capturedImage}
-            alt="Captured Specimen"
-            className="absolute inset-0 w-full h-full object-cover z-0"
-          />
-        ) : !hasCamera ? (
-          <div
-            className="absolute inset-0 bg-cover bg-center transition-all duration-300 z-0"
-            style={{
-              backgroundImage: `url('https://lh3.googleusercontent.com/aida-public/AB6AXuCVwHQkFS0U8H3_S7YeJ3rB9lracVYKKvv2XuW5cgRds_6BaT8ewOz9wI0d5rX2OmMHxLNLbcusyZJnF0M9qUlqAW16SD8xMkJjmZn6FHfI9uwgy80d4abnPGfRZYSOZo2LcbMDNcx88Itd-RbsTPCDFOm6N-xGzcpWPGpyz7Iwlj6BFCazsRmHMCKa4vWw3HfoorFP2YKwWmYqQbO6rVn6n-_lpDQOoYEWxUYbNGei8xgttVlxI_JgdQ')`,
-            }}
-          />
-        ) : null}
-
-        {/* Camera Error or Permission Banner */}
-        {cameraError && !capturedImage && (
-          <div className="absolute top-4 inset-x-4 z-30 p-3 rounded-2xl bg-inverse-surface/90 backdrop-blur-md text-inverse-on-surface shadow-xl flex items-center justify-between gap-3 text-xs border border-outline-variant/40">
-            <div className="flex items-center gap-2">
-              <span className="material-symbols-outlined text-[20px] text-tertiary-fixed shrink-0">info</span>
-              <span>{cameraError}</span>
-            </div>
-            <button
-              onClick={() => initCamera()}
-              className="px-2.5 py-1 rounded-full bg-primary text-on-primary font-bold shrink-0 text-[11px]"
-            >
-              Retry
-            </button>
-          </div>
-        )}
-
-        {/* Vignette Scrim - soft gradient without blacking out the viewfinder */}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/40 via-transparent to-black/20 pointer-events-none z-[5]"></div>
-
-        {/* AI Bounding Box & Target Lock - mathematically centered */}
-        <div className="absolute inset-0 m-auto w-[72%] max-w-xs aspect-square rounded-2xl p-1 pointer-events-none flex flex-col justify-between z-10">
-          <div className="absolute -top-1 -left-1 w-7 h-7 border-t-4 border-l-4 border-secondary-fixed rounded-tl-xl shadow-[0_0_12px_rgba(159,247,159,0.8)]"></div>
-          <div className="absolute -top-1 -right-1 w-7 h-7 border-t-4 border-r-4 border-secondary-fixed rounded-tr-xl shadow-[0_0_12px_rgba(159,247,159,0.8)]"></div>
-          <div className="absolute -bottom-1 -left-1 w-7 h-7 border-b-4 border-l-4 border-secondary-fixed rounded-bl-xl shadow-[0_0_12px_rgba(159,247,159,0.8)]"></div>
-          <div className="absolute -bottom-1 -right-1 w-7 h-7 border-b-4 border-r-4 border-secondary-fixed rounded-br-xl shadow-[0_0_12px_rgba(159,247,159,0.8)]"></div>
-
-          {/* Realtime Laser Scanning Bar */}
-          <div
-            className={`w-full h-1 bg-gradient-to-r from-transparent via-secondary-fixed to-transparent shadow-[0_0_16px_#9ff79f] ${
-              isScanning ? 'animate-bounce' : 'animate-[pulse_1.8s_ease-in-out_infinite]'
+      <div className="px-margin w-full">
+        <div className="relative w-full aspect-[4/5] sm:aspect-[16/10] max-h-[460px] rounded-3xl overflow-hidden mx-auto shadow-2xl bg-black border border-outline-variant/20">
+          {/* Live camera stream video element - persistently mounted with absolute fill */}
+          <video
+            ref={videoRef}
+            autoPlay
+            playsInline
+            muted
+            className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 z-0 ${
+              hasCamera && !capturedImage ? 'opacity-100' : 'opacity-0 pointer-events-none'
             }`}
-          ></div>
+          />
+
+          {/* Captured or uploaded photo from this visit */}
+          {capturedImage ? (
+            <img
+              src={capturedImage}
+              alt="Captured Specimen"
+              className="absolute inset-0 w-full h-full object-cover z-0"
+            />
+          ) : cameraStatus === 'starting' ? (
+            <div className="absolute inset-0 bg-black flex flex-col items-center justify-center gap-3 px-6 pb-14 text-center z-10">
+              <span className="material-symbols-outlined text-[28px] text-secondary-fixed animate-spin">
+                progress_activity
+              </span>
+              <p className="font-label-md text-sm text-white/90 font-medium">
+                Starting camera...
+              </p>
+            </div>
+          ) : !hasCamera ? (
+            <div className="absolute inset-0 bg-neutral-950 flex flex-col items-center justify-center gap-3.5 px-5 pb-16 text-center z-20">
+              <div className="w-14 h-14 rounded-full bg-white/10 text-secondary-fixed flex items-center justify-center">
+                <span className="material-symbols-outlined text-[30px]">photo_camera</span>
+              </div>
+              <p className="font-body-md text-sm text-white/90 max-w-[260px] leading-relaxed">
+                {cameraError || 'Camera is off. Allow camera access, or upload a photo'}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => initCamera()}
+                  className="px-4 py-2.5 min-h-[44px] rounded-full bg-primary text-on-primary font-label-md text-xs font-bold shadow-sm active:scale-95 transition-transform"
+                >
+                  Allow camera
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-4 py-2.5 min-h-[44px] rounded-full bg-surface-container-highest text-on-surface font-label-md text-xs font-semibold shadow-sm active:scale-95 transition-transform"
+                >
+                  Upload photo
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {/* Vignette Scrim - soft gradient when live camera or user photo is visible */}
+          {(hasCamera || capturedImage) && (
+            <div className="absolute inset-0 bg-gradient-to-t from-black/40 via-transparent to-black/20 pointer-events-none z-[5]"></div>
+          )}
+
+          {/* AI Bounding Box & Target Lock - shown when live camera or user photo is visible */}
+          {(hasCamera || capturedImage) && (
+            <div className="absolute inset-0 m-auto w-[72%] max-w-xs aspect-square rounded-2xl p-1 pointer-events-none flex flex-col justify-between z-10">
+              <div className="absolute -top-1 -left-1 w-7 h-7 border-t-4 border-l-4 border-secondary-fixed rounded-tl-xl shadow-[0_0_12px_rgba(159,247,159,0.8)]"></div>
+              <div className="absolute -top-1 -right-1 w-7 h-7 border-t-4 border-r-4 border-secondary-fixed rounded-tr-xl shadow-[0_0_12px_rgba(159,247,159,0.8)]"></div>
+              <div className="absolute -bottom-1 -left-1 w-7 h-7 border-b-4 border-l-4 border-secondary-fixed rounded-bl-xl shadow-[0_0_12px_rgba(159,247,159,0.8)]"></div>
+              <div className="absolute -bottom-1 -right-1 w-7 h-7 border-b-4 border-r-4 border-secondary-fixed rounded-br-xl shadow-[0_0_12px_rgba(159,247,159,0.8)]"></div>
+
+              {/* Realtime Laser Scanning Bar */}
+              <div
+                className={`w-full h-1 bg-gradient-to-r from-transparent via-secondary-fixed to-transparent shadow-[0_0_16px_#9ff79f] ${
+                  isScanning ? 'animate-bounce' : 'animate-[pulse_1.8s_ease-in-out_infinite]'
+                }`}
+              ></div>
 
           {/* Live Floating Target Pill */}
           {scanResult ? (
@@ -797,23 +885,25 @@ export const ScannerPage: React.FC = () => {
               </span>
             </div>
           )}
-        </div>
+          </div>
+          )}
 
-        {/* Viewfinder Mode Switcher Pills */}
-        <div className="absolute bottom-4 inset-x-0 flex items-center justify-center gap-1.5 overflow-x-auto px-4 z-20">
-          {(['Auto', 'Animal', 'Plant', 'Insect', 'Fungi', 'Bird'] as const).map((m) => (
-            <button
-              key={m}
-              onClick={() => setMode(m)}
-              className={`px-3 py-1 rounded-full font-label-md text-label-md backdrop-blur-md transition-all ${
-                mode === m
-                  ? 'bg-secondary text-on-secondary font-bold shadow-[0_0_12px_rgba(18,109,39,0.5)]'
-                  : 'bg-inverse-surface/70 text-inverse-on-surface hover:bg-inverse-surface active:scale-95'
-              }`}
-            >
-              {m}
-            </button>
-          ))}
+          {/* Viewfinder Mode Switcher Pills */}
+          <div className="absolute bottom-3.5 inset-x-0 flex flex-wrap items-center justify-center gap-1 sm:gap-1.5 px-2.5 sm:px-4 z-20">
+            {(['Auto', 'Animal', 'Plant', 'Insect', 'Fungi', 'Bird'] as const).map((m) => (
+              <button
+                key={m}
+                onClick={() => setMode(m)}
+                className={`px-2 sm:px-3 py-1 rounded-full font-label-md text-[11px] sm:text-label-md backdrop-blur-md transition-all whitespace-nowrap shrink-0 ${
+                  mode === m
+                    ? 'bg-secondary text-on-secondary font-bold shadow-[0_0_12px_rgba(18,109,39,0.5)]'
+                    : 'bg-inverse-surface/70 text-inverse-on-surface hover:bg-inverse-surface active:scale-95'
+                }`}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -827,7 +917,7 @@ export const ScannerPage: React.FC = () => {
           </div>
           <div className="flex-1 min-w-0">
             <span className="font-label-sm text-primary font-bold block uppercase tracking-wider text-[11px]">
-              AI Morphological Analysis
+              WildDex AI Analysis
             </span>
             <p className="font-body-sm text-on-surface text-xs truncate mt-0.5">{scanStep}</p>
           </div>
@@ -992,7 +1082,7 @@ export const ScannerPage: React.FC = () => {
               </span>
               <div className="flex flex-col">
                 <span className="font-label-md text-label-md font-bold text-on-tertiary">
-                  Not sure, try a clearer photo
+                  WildDex AI is not sure about this photo
                 </span>
                 <p className="font-body-sm text-body-sm opacity-90 mt-1 leading-relaxed">
                   Match score is {(scanResult.confidence * 100).toFixed(0)}% because the photo may be blurry, far away, or partly hidden. Check the Other Possible Matches below or try taking a closer photo.
@@ -1234,7 +1324,7 @@ export const ScannerPage: React.FC = () => {
                       gpp_maybe
                     </span>
                     <p className="font-label-md text-xs sm:text-sm font-bold leading-relaxed">
-                      Not sure about this match. Treat it as dangerous until an expert checks.
+                      WildDex AI is not sure about this match. Treat it as dangerous until an expert checks.
                     </p>
                   </div>
                 )}
@@ -1593,16 +1683,20 @@ export const ScannerPage: React.FC = () => {
 
             {/* Share Preview Card */}
             <div className="rounded-2xl bg-surface-container p-3 flex items-center gap-3 border border-outline-variant/30">
-              <div className="w-14 h-14 rounded-xl overflow-hidden bg-black shrink-0">
-                <img
-                  src={
-                    (scanResult.enrichedPhotos && scanResult.enrichedPhotos[0]) ||
-                    capturedImage ||
-                    'https://lh3.googleusercontent.com/aida-public/AB6AXuDTp4wz_G-5zP2-JqUf7VbLzK1E9B12sQ3_X6t8M9nO0pQrStUvWxYz'
-                  }
-                  alt={scanResult.commonName}
-                  className="w-full h-full object-cover"
-                />
+              <div className="w-14 h-14 rounded-xl overflow-hidden bg-surface-container-high shrink-0 flex items-center justify-center text-secondary">
+                {(scanResult.enrichedPhotos && scanResult.enrichedPhotos[0]) || capturedImage ? (
+                  <img
+                    src={
+                      (scanResult.enrichedPhotos && scanResult.enrichedPhotos[0]) ||
+                      capturedImage ||
+                      ''
+                    }
+                    alt={scanResult.commonName}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span className="material-symbols-outlined text-[24px]">photo_camera</span>
+                )}
               </div>
               <div className="min-w-0 flex-1">
                 <span className="font-label-sm text-[10px] uppercase font-bold text-secondary">
@@ -1658,16 +1752,20 @@ export const ScannerPage: React.FC = () => {
 
             {/* Specimen Header Card */}
             <div className="rounded-2xl bg-surface-container p-3 flex items-center gap-3 border border-outline-variant/30">
-              <div className="w-16 h-16 rounded-xl overflow-hidden bg-black shrink-0 relative">
-                <img
-                  src={
-                    capturedImage ||
-                    (scanResult.enrichedPhotos && scanResult.enrichedPhotos[0]) ||
-                    'https://lh3.googleusercontent.com/aida-public/AB6AXuDTp4wz_G-5zP2-JqUf7VbLzK1E9B12sQ3_X6t8M9nO0pQrStUvWxYz'
-                  }
-                  alt={scanResult.commonName}
-                  className="w-full h-full object-cover"
-                />
+              <div className="w-16 h-16 rounded-xl overflow-hidden bg-surface-container-high shrink-0 relative flex items-center justify-center text-secondary">
+                {capturedImage || (scanResult.enrichedPhotos && scanResult.enrichedPhotos[0]) ? (
+                  <img
+                    src={
+                      capturedImage ||
+                      (scanResult.enrichedPhotos && scanResult.enrichedPhotos[0]) ||
+                      ''
+                    }
+                    alt={scanResult.commonName}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span className="material-symbols-outlined text-[26px]">photo_camera</span>
+                )}
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
@@ -1809,7 +1907,7 @@ export const ScannerPage: React.FC = () => {
                     Scanner Prompt & 5 Test Cases
                   </h3>
                   <span className="font-label-sm text-[11px] text-on-surface-variant">
-                    Model: {GEMINI_SCANNER_MODEL}
+                    WildDex AI
                   </span>
                 </div>
               </div>

@@ -78,7 +78,7 @@ export function formatScannerErrorMessage(errorMsg: string, status?: number): st
     lower.includes('429') ||
     lower.includes('too many requests')
   ) {
-    return 'Too many scans right now, please wait a minute';
+    return 'WildDex AI is busy, please try again in a minute';
   }
 
   // 2. Invalid or Missing API key
@@ -92,7 +92,7 @@ export function formatScannerErrorMessage(errorMsg: string, status?: number): st
     lower.includes('api key not valid') ||
     lower.includes('unauthenticated')
   ) {
-    return 'Invalid or missing API key. Please check your Gemini API key in Settings > Secrets.';
+    return 'WildDex AI is not available right now. Please try again later.';
   }
 
   // 3. Model Not Found or Unavailable
@@ -102,7 +102,7 @@ export function formatScannerErrorMessage(errorMsg: string, status?: number): st
     lower.includes('model not found') ||
     lower.includes('is not found')
   ) {
-    return 'The AI scanner model is not available. Please verify the model name or try again later.';
+    return 'WildDex AI is temporarily unavailable. Please try again later.';
   }
 
   // 3b. High Demand / Temporary Service Unavailable
@@ -112,7 +112,7 @@ export function formatScannerErrorMessage(errorMsg: string, status?: number): st
     lower.includes('unavailable') ||
     lower.includes('overloaded')
   ) {
-    return 'The AI model is experiencing high demand right now. Please try again in a moment.';
+    return 'WildDex AI is busy, please try again in a minute';
   }
 
   // 4. Safety filter

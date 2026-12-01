@@ -140,13 +140,25 @@ export const PlacesPage: React.FC = () => {
   return (
     <div className="flex flex-col w-full min-w-0 max-w-5xl mx-auto px-3 sm:px-margin pb-12 pt-2 space-y-4">
       {/* Header */}
-      <div className="space-y-1 min-w-0">
-        <h1 className="font-headline-sm sm:font-headline-md text-primary font-bold">
-          Forest Guide
-        </h1>
-        <p className="font-body-sm text-xs sm:text-sm text-on-surface-variant">
-          Read about forests, parks, and wildlife reserves before you go — best times, rules, safety tips, and maps.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3 min-w-0">
+        <div className="space-y-1 min-w-0 flex-1">
+          <h1 className="font-headline-sm sm:font-headline-md text-primary font-bold">
+            Forest Guide
+          </h1>
+          <p className="font-body-sm text-xs sm:text-sm text-on-surface-variant">
+            Read about forests, parks, and wildlife reserves before you go — best times, rules, safety tips, and maps.
+          </p>
+        </div>
+
+        <Link
+          to="/my-trips"
+          className="min-h-[44px] px-4 py-2 rounded-full bg-secondary-container text-on-secondary-container font-label-md text-xs sm:text-sm font-semibold hover:opacity-95 inline-flex items-center gap-1.5 shrink-0"
+        >
+          <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+            luggage
+          </span>
+          <span>My trips</span>
+        </Link>
       </div>
 
       {/* Search & Filter Chips */}

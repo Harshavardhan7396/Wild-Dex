@@ -41,7 +41,9 @@ export const AppLayout: React.FC = () => {
       <Header />
       <main
         className={`flex-1 w-full min-w-0 max-w-lg md:max-w-3xl lg:max-w-6xl xl:max-w-7xl mx-auto bg-surface pt-16 md:pt-20 flex flex-col transition-all ${
-          isChatThread ? 'pb-0 md:pb-4' : 'pb-28 md:pb-16'
+          isChatThread
+            ? 'pb-0 md:pb-4'
+            : 'pb-[calc(7.5rem+env(safe-area-inset-bottom,0px))] md:pb-16'
         }`}
       >
         <Outlet />

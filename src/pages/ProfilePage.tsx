@@ -43,6 +43,10 @@ import {
   JoinedGroupSummary,
   fetchUserJoinedGroups,
 } from '../services/groupsService';
+import {
+  fetchFeaturedDatesForPosts,
+  fetchMyNominatedPostIds,
+} from '../services/photoOfTheDayService';
 
 type ProfileTab = 'posts' | 'collection' | 'questions' | 'answers' | 'badges' | 'taxonomy';
 
@@ -55,6 +59,8 @@ export const ProfilePage: React.FC = () => {
   const [myPosts, setMyPosts] = useState<PublicUserPost[]>([]);
   const [postsLoading, setPostsLoading] = useState(false);
   const [postsError, setPostsError] = useState<string | null>(null);
+  const [featuredByPostId, setFeaturedByPostId] = useState<Record<string, string>>({});
+  const [nominatedPostIds, setNominatedPostIds] = useState<Set<string>>(() => new Set());
 
   const [highlights, setHighlights] = useState<ProfileHighlightAlbum[]>([]);
   const [createAlbumOpen, setCreateAlbumOpen] = useState(false);
@@ -89,8 +95,14 @@ export const ProfilePage: React.FC = () => {
     setPostsLoading(true);
     setPostsError(null);
     try {
-      const data = await fetchMyCommunityPosts(userId);
+      const [data, nominated] = await Promise.all([
+        fetchMyCommunityPosts(userId),
+        fetchMyNominatedPostIds(),
+      ]);
       setMyPosts(data);
+      setNominatedPostIds(nominated);
+      const featured = await fetchFeaturedDatesForPosts(data.map((p) => p.id));
+      setFeaturedByPostId(featured);
     } catch (err: any) {
       setPostsError(err?.message || 'Could not load posts.');
     } finally {
@@ -140,6 +152,8 @@ export const ProfilePage: React.FC = () => {
       setHelperCount(0);
       setJoinedGroups([]);
       setMyPosts([]);
+      setFeaturedByPostId({});
+      setNominatedPostIds(new Set());
       setHighlights([]);
       setMyQuestions([]);
       setMyAnswers([]);
@@ -185,9 +199,19 @@ export const ProfilePage: React.FC = () => {
       scientificName: created.scientificName,
       caption: created.caption,
       photoUrl: created.photoUrl,
+      visibility: created.visibility,
       createdAt: created.createdAt,
     };
     setMyPosts((prev) => (prev.some((p) => p.id === mapped.id) ? prev : [mapped, ...prev]));
+  }, []);
+
+  const handleNominationChange = useCallback((postId: string, nominated: boolean) => {
+    setNominatedPostIds((prev) => {
+      const next = new Set(prev);
+      if (nominated) next.add(postId);
+      else next.delete(postId);
+      return next;
+    });
   }, []);
 
   useEffect(() => {
@@ -484,6 +508,10 @@ export const ProfilePage: React.FC = () => {
               error={postsError}
               onRetry={() => loadMyPosts(currentUser.id)}
               isOwnProfile={true}
+              isAccountPublic={userProfile?.isPublic !== false}
+              featuredByPostId={featuredByPostId}
+              nominatedPostIds={nominatedPostIds}
+              onNominationChange={handleNominationChange}
               onCreatePost={handleOpenNewPost}
             />
           )}
@@ -653,7 +681,7 @@ export const ProfilePage: React.FC = () => {
           </div>
 
           {/* Quick Navigation Hub */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
             <Link
               to="/leaderboard"
               className="p-3 min-h-[48px] rounded-2xl bg-surface-container flex items-center justify-between hover:bg-surface-container-high transition-colors"
@@ -680,6 +708,22 @@ export const ProfilePage: React.FC = () => {
                 </span>
                 <span className="font-label-md text-label-md font-bold text-on-surface truncate">
                   My Collection
+                </span>
+              </div>
+              <span className="material-symbols-outlined text-outline text-[18px] shrink-0">
+                chevron_right
+              </span>
+            </Link>
+            <Link
+              to="/my-trips"
+              className="p-3 min-h-[48px] rounded-2xl bg-surface-container flex items-center justify-between hover:bg-surface-container-high transition-colors"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="material-symbols-outlined text-secondary text-[22px] shrink-0">
+                  luggage
+                </span>
+                <span className="font-label-md text-label-md font-bold text-on-surface truncate">
+                  My trips
                 </span>
               </div>
               <span className="material-symbols-outlined text-outline text-[18px] shrink-0">
