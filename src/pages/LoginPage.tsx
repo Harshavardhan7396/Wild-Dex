@@ -1,9 +1,123 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { WildDexLogo } from '../components/common/WildDexLogo';
 
+export const HERO_VIDEO_URL =
+  'https://dvyorxmdfovgixcuvebe.supabase.co/storage/v1/object/public/site-media/hero.mp4';
+export const HERO_POSTER_URL =
+  'https://dvyorxmdfovgixcuvebe.supabase.co/storage/v1/object/public/site-media/hero.jpg';
+
+function shouldUsePosterOnlyFromEnv(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      return true;
+    }
+  } catch {}
+  try {
+    const nav = navigator as any;
+    const conn = nav?.connection || nav?.mozConnection || nav?.webkitConnection;
+    if (conn) {
+      if (conn.saveData === true) return true;
+      const eff = String(conn.effectiveType || '').toLowerCase();
+      if (eff === '2g' || eff === '3g' || eff === 'slow-2g') {
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
 export const LoginPage: React.FC = () => {
   const { signUpWithEmail, signInWithEmail, continueAsGuest } = useAuth();
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const userPausedRef = useRef(false);
+
+  const [envPosterOnly, setEnvPosterOnly] = useState<boolean>(() =>
+    shouldUsePosterOnlyFromEnv()
+  );
+  const [videoFailed, setVideoFailed] = useState(false);
+  const [posterFailed, setPosterFailed] = useState(false);
+  const [isVideoPaused, setIsVideoPaused] = useState(false);
+
+  const posterOnly = envPosterOnly || videoFailed;
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const updateEnv = () => {
+      setEnvPosterOnly(shouldUsePosterOnlyFromEnv());
+    };
+
+    let mediaQuery: MediaQueryList | null = null;
+    try {
+      mediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+      if (typeof mediaQuery.addEventListener === 'function') {
+        mediaQuery.addEventListener('change', updateEnv);
+      } else if (typeof mediaQuery.addListener === 'function') {
+        mediaQuery.addListener(updateEnv);
+      }
+    } catch {}
+
+    const nav = navigator as any;
+    const conn = nav?.connection || nav?.mozConnection || nav?.webkitConnection;
+    try {
+      if (conn && typeof conn.addEventListener === 'function') {
+        conn.addEventListener('change', updateEnv);
+      }
+    } catch {}
+
+    return () => {
+      try {
+        if (mediaQuery) {
+          if (typeof mediaQuery.removeEventListener === 'function') {
+            mediaQuery.removeEventListener('change', updateEnv);
+          } else if (typeof mediaQuery.removeListener === 'function') {
+            mediaQuery.removeListener(updateEnv);
+          }
+        }
+      } catch {}
+      try {
+        if (conn && typeof conn.removeEventListener === 'function') {
+          conn.removeEventListener('change', updateEnv);
+        }
+      } catch {}
+    };
+  }, []);
+
+  useEffect(() => {
+    if (posterOnly) return;
+
+    const handleVisibilityChange = () => {
+      const video = videoRef.current;
+      if (!video) return;
+      if (document.hidden || document.visibilityState === 'hidden') {
+        video.pause();
+      } else if (!userPausedRef.current) {
+        video.play().catch(() => {});
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [posterOnly]);
+
+  const handleToggleHeroVideo = () => {
+    const video = videoRef.current;
+    if (!video || posterOnly) return;
+    if (video.paused) {
+      userPausedRef.current = false;
+      setIsVideoPaused(false);
+      video.play().catch(() => {
+        setIsVideoPaused(true);
+      });
+    } else {
+      userPausedRef.current = true;
+      video.pause();
+      setIsVideoPaused(true);
+    }
+  };
 
   // Mode: 'signup' (default) or 'signin'
   const [mode, setMode] = useState<'signup' | 'signin'>('signup');
@@ -105,30 +219,51 @@ export const LoginPage: React.FC = () => {
     }
   };
 
-  const collageImg =
-    'https://lh3.googleusercontent.com/aida-public/AB6AXuC4hwOdR9hp5RHvj9IfjLwfa9xIxn2vjXW4hQZ9ZuP1PsyRffqhOrTrl4-JUSXrMQ1DspDaB1LcoZf3s2DWtol-04Jqmk86MWX_dGClszqQzoz9uFY4uuUoHjf0aglX2sok0f0xvmjFZuGJjBhyqaXyngGrNg59R-5tywDbOfWuMwnWE96ID9oueMxiMP1acV1qtRw5DrWaBHx4oI3ORnP-7FPTfMeGrF_BpnMXJmSl8TymzrfrPldAHg';
-
   const termsUrl = 'https://sites.google.com/view/wilddex-terms';
   const privacyUrl = 'https://sites.google.com/view/wilddex-privacy';
 
   return (
-    <div className="min-h-screen w-full bg-[#FAF7F0] font-sans antialiased text-[#1b2a22] flex items-center justify-center p-4 sm:p-6 md:p-8 lg:p-12">
-      {/* Container: Responsive Single-Column on Mobile, Two-Column on Desktop (Stitch Design) */}
-      <main className="w-full max-w-5xl bg-[#FDFBF7] rounded-[32px] sm:rounded-[36px] shadow-2xl border border-[#DFD5C2]/60 overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[640px]">
-        {/* DESKTOP-ONLY LEFT COLUMN (Wildlife Collage Atmosphere: 7 cols) */}
-        <div className="relative hidden lg:flex lg:col-span-7 bg-[#081c15] overflow-hidden flex-col justify-between p-10 xl:p-12">
-          {/* Background Collage Imagery */}
-          <img
-            src={collageImg}
-            alt="WildDex wildlife collage with tiger, butterfly and scarlet macaw"
-            className="absolute inset-0 w-full h-full object-cover opacity-85 hover:scale-105 transition-transform duration-1000 ease-out"
+    <div className="relative min-h-screen w-full bg-gradient-to-br from-[#081c15] via-[#1b4332] to-[#0b291e] font-sans antialiased text-[#1b2a22] flex flex-col items-center justify-center p-3 sm:p-6 md:p-8 lg:p-12 overflow-x-hidden">
+      {/* Signed-out Welcome Hero Background Media (video or poster fallback, plain gradient if missing) */}
+      <div className="absolute inset-0 z-0 overflow-hidden pointer-events-none" aria-hidden="true">
+        {posterOnly ? (
+          !posterFailed && (
+            <img
+              src={HERO_POSTER_URL}
+              alt=""
+              onError={() => setPosterFailed(true)}
+              className="w-full h-full object-cover"
+            />
+          )
+        ) : (
+          <video
+            ref={videoRef}
+            src={HERO_VIDEO_URL}
+            poster={HERO_POSTER_URL}
+            autoPlay
+            muted
+            loop
+            playsInline
+            preload="metadata"
+            aria-hidden="true"
+            onError={() => setVideoFailed(true)}
+            onPlay={() => setIsVideoPaused(false)}
+            onPause={() => setIsVideoPaused(true)}
+            style={{ objectFit: 'cover' }}
+            className="w-full h-full object-cover"
           />
-          {/* Rich Forest Green Ambient Vignette & Gradient Overlays */}
-          <div className="absolute inset-0 bg-gradient-to-t from-[#081c15] via-[#081c15]/40 to-[#1b4332]/40" />
+        )}
+        {/* Dark green overlay (~45% opacity) so text stays readable */}
+        <div className="absolute inset-0 bg-[#081c15]/45" />
+      </div>
 
+      {/* Container: Responsive Single-Column on Mobile, Two-Column on Desktop */}
+      <main className="relative z-10 w-full max-w-5xl rounded-[28px] sm:rounded-[36px] shadow-2xl border border-white/15 lg:border-[#DFD5C2]/40 overflow-hidden grid grid-cols-1 lg:grid-cols-12 lg:min-h-[640px]">
+        {/* DESKTOP-ONLY LEFT COLUMN (Hero Atmosphere over Video: 7 cols) */}
+        <div className="relative hidden lg:flex lg:col-span-7 bg-[#081c15]/25 overflow-hidden flex-col justify-between p-10 xl:p-12">
           {/* Top Overlay Badge */}
-          <div className="relative z-10 flex items-center justify-between">
-            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#081c15]/75 backdrop-blur-md border border-white/15 text-white shadow-sm">
+          <div className="relative z-10 flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#081c15]/70 backdrop-blur-md border border-white/15 text-white shadow-sm">
               <div className="w-6 h-6 rounded-full overflow-hidden bg-[#2d6a4f] flex items-center justify-center p-0.5">
                 <WildDexLogo className="w-full h-full" />
               </div>
@@ -136,55 +271,60 @@ export const LoginPage: React.FC = () => {
                 WildDex Explorer
               </span>
             </div>
-            <span className="text-xs font-medium text-emerald-200/90 bg-[#1b4332]/60 backdrop-blur-sm px-3 py-1 rounded-full border border-[#52b788]/30">
+            <span className="text-xs font-medium text-emerald-100 bg-[#081c15]/60 backdrop-blur-sm px-3 py-1 rounded-full border border-[#52b788]/35">
               ● Global BioBlitz Active
             </span>
           </div>
 
           {/* Bottom Overlay Quote & Statistics */}
           <div className="relative z-10 max-w-md pt-24">
-            <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[#74c69d] mb-2">
+            <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[#95d5b2] mb-2">
               <span>Biodiversity Archive</span>
               <span>•</span>
               <span>160 Biomes</span>
             </div>
-            <h2 className="font-bold text-3xl xl:text-4xl text-white tracking-tight leading-tight">
+            <h2 className="font-bold text-3xl xl:text-4xl text-white tracking-tight leading-tight drop-shadow-sm">
               Every creature has a story. Begin yours.
             </h2>
-            <p className="text-[#d8f3dc]/80 text-sm mt-3 leading-relaxed">
+            <p className="text-[#eefaf0]/90 text-sm mt-3 leading-relaxed drop-shadow-xs">
               Join over 45,000 field naturalists and biologists documenting species, tracking
               migrations, and safeguarding biodiversity.
             </p>
           </div>
         </div>
 
-        {/* RIGHT COLUMN (Mobile Centered + Desktop Auth Card: 5 cols) */}
-        <div className="lg:col-span-5 bg-[#FAF7F0] flex flex-col justify-between p-6 sm:p-8 md:p-10 overflow-y-auto">
-          {/* Top Brand Header: Small Logo + Wordmark */}
-          <div className="flex items-center justify-center lg:justify-start gap-2.5 pt-1">
-            <div className="w-9 h-9 rounded-full overflow-hidden bg-[#1b4332] flex items-center justify-center shadow-sm ring-1 ring-[#40916c]/20 p-0.5">
-              <WildDexLogo className="w-full h-full" />
+        {/* RIGHT COLUMN (Mobile Hero Strip + Auth Card: 5 cols) */}
+        <div className="lg:col-span-5 flex flex-col">
+          {/* Mobile-Only Transparent Hero Banner (shows background video + readable white text at 360px+) */}
+          <div className="lg:hidden px-5 pt-5 pb-4 text-white flex flex-col justify-between gap-3 bg-[#081c15]/25">
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-2">
+                <div className="w-8 h-8 rounded-full overflow-hidden bg-[#1b4332] flex items-center justify-center shadow-sm ring-1 ring-white/25 p-0.5">
+                  <WildDexLogo className="w-full h-full" />
+                </div>
+                <span className="font-extrabold text-xl tracking-tight text-white">
+                  Wild<span className="text-[#95d5b2]">Dex</span>
+                </span>
+              </div>
+              <span className="text-[11px] font-medium text-emerald-100 bg-[#081c15]/60 backdrop-blur-sm px-2.5 py-0.5 rounded-full border border-white/15">
+                1.2M+ Species
+              </span>
             </div>
-            <span className="font-extrabold text-2xl tracking-tight text-[#1b4332]">
-              Wild<span className="text-[#40916c]">Dex</span>
-            </span>
+            <p className="text-xs text-[#eefaf0]/90 leading-snug max-w-xs">
+              Every creature has a story. Document wildlife and build your field collection.
+            </p>
           </div>
 
-          {/* Mobile-Only Wildlife Image Card (Shown below lg) */}
-          <div className="lg:hidden my-3 flex flex-col items-center">
-            <div className="relative w-full max-w-[340px] aspect-[16/9] rounded-2xl overflow-hidden shadow-md border border-[#DFD5C2]/80 bg-[#F4EFE6]">
-              <img
-                src={collageImg}
-                alt="Wildlife discovery collage"
-                className="w-full h-full object-cover"
-              />
-              <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-[#081c15]/60 to-transparent pointer-events-none" />
-              <div className="absolute bottom-2 left-2 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#081c15]/75 backdrop-blur-md text-white text-[10px] font-medium">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#52b788] animate-pulse" />
-                <span>1.2M+ Species Cataloged</span>
+          <div className="flex-1 bg-[#FAF7F0] flex flex-col justify-between p-5 sm:p-8 md:p-10 overflow-y-auto">
+            {/* Desktop Top Brand Header: Small Logo + Wordmark */}
+            <div className="hidden lg:flex items-center justify-start gap-2.5 pt-1">
+              <div className="w-9 h-9 rounded-full overflow-hidden bg-[#1b4332] flex items-center justify-center shadow-sm ring-1 ring-[#40916c]/20 p-0.5">
+                <WildDexLogo className="w-full h-full" />
               </div>
+              <span className="font-extrabold text-2xl tracking-tight text-[#1b4332]">
+                Wild<span className="text-[#40916c]">Dex</span>
+              </span>
             </div>
-          </div>
 
           {/* Headings & Form */}
           <div className="my-auto py-2 flex flex-col items-center lg:items-start text-center lg:text-left w-full">
@@ -477,8 +617,29 @@ export const LoginPage: React.FC = () => {
               .
             </p>
           </footer>
+          </div>
         </div>
       </main>
+
+      {/* Corner caption & Pause/Play control */}
+      <div className="relative z-10 w-full max-w-5xl mt-3 lg:mt-0 lg:fixed lg:bottom-4 lg:right-4 lg:w-auto flex items-center justify-end gap-2 px-1">
+        <span className="text-[11px] font-medium text-white/85 bg-[#081c15]/60 backdrop-blur-sm px-2.5 py-1 rounded-full border border-white/15">
+          AI-generated background
+        </span>
+        {!posterOnly && (
+          <button
+            type="button"
+            onClick={handleToggleHeroVideo}
+            aria-label={isVideoPaused ? 'Play background video' : 'Pause background video'}
+            aria-pressed={isVideoPaused}
+            className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-[#081c15]/70 hover:bg-[#081c15]/90 text-white border border-white/20 backdrop-blur-sm transition-colors cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+              {isVideoPaused ? 'play_arrow' : 'pause'}
+            </span>
+          </button>
+        )}
+      </div>
     </div>
   );
 };
