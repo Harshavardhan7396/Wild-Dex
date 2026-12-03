@@ -1,17 +1,21 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  FOLLOWERS_REFRESH_EVENT,
   FollowListKind,
   FollowListUser,
+  emitFollowersRefresh,
   fetchFollowList,
   followUser,
   removeFollower,
   unfollowUser,
 } from '../../services/publicProfileService';
+import { supabase, isSupabaseConfigured } from '../../lib/supabase';
 import { Avatar } from '../common/Avatar';
 import { FollowRequestsListView } from '../notifications/FollowRequestsListView';
 import {
   FollowRequestItem,
+  NOTIFICATIONS_REFRESH_EVENT,
   emitNotificationsRefresh,
   listFollowRequests,
   respondFollowRequest,
@@ -36,6 +40,7 @@ interface FollowListSheetProps {
   onClose: () => void;
   onRequireAuth?: () => void;
   onCountsDelta?: (delta: FollowCountsDelta) => void;
+  onListCountSynced?: (kind: FollowListKind, count: number) => void;
   onViewerFollowTargetChange?: (
     targetId: string,
     state: { iFollow: boolean; requested: boolean }
@@ -56,14 +61,33 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
   onClose,
   onRequireAuth,
   onCountsDelta,
+  onListCountSynced,
   onViewerFollowTargetChange,
 }) => {
   const [activeTab, setActiveTab] = useState<FollowListKind>(initialTab);
   const [searchQuery, setSearchQuery] = useState('');
-  const [users, setUsers] = useState<FollowListUser[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [listsByTab, setListsByTab] = useState<Record<FollowListKind, FollowListUser[]>>({
+    followers: [],
+    following: [],
+  });
+  const [loadingByTab, setLoadingByTab] = useState<Record<FollowListKind, boolean>>({
+    followers: false,
+    following: false,
+  });
+  const [errorsByTab, setErrorsByTab] = useState<Record<FollowListKind, string | null>>({
+    followers: null,
+    following: null,
+  });
+  const [succeededByTab, setSucceededByTab] = useState<Record<FollowListKind, boolean>>({
+    followers: false,
+    following: false,
+  });
   const [privateBlocked, setPrivateBlocked] = useState(false);
+
+  const requestSeqRef = useRef<Record<FollowListKind, number>>({
+    followers: 0,
+    following: 0,
+  });
 
   const [busyUserIds, setBusyUserIds] = useState<Record<string, boolean>>({});
   const [actionError, setActionError] = useState<string | null>(null);
@@ -86,18 +110,10 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
 
   const viewerCanSee = canView !== undefined ? canView : isPublic;
 
-  useEffect(() => {
-    if (open) {
-      setActiveTab(initialTab);
-      setSearchQuery('');
-      setActionError(null);
-      setConfirmRemoveUser(null);
-      setConfirmUnfollowUser(null);
-      setShowRequestsView(false);
-      setRequestActionError(null);
-      setRequestToast(null);
-    }
-  }, [open, initialTab, targetUserId]);
+  const users = listsByTab[activeTab];
+  const loading = loadingByTab[activeTab];
+  const error = errorsByTab[activeTab];
+  const hasSucceeded = succeededByTab[activeTab];
 
   useEffect(() => {
     if (!open) return;
@@ -122,38 +138,43 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
 
       if (!viewerCanSee && !isOwner) {
         setPrivateBlocked(true);
-        setUsers([]);
-        setLoading(false);
-        setError(null);
+        setListsByTab({ followers: [], following: [] });
+        setLoadingByTab({ followers: false, following: false });
+        setErrorsByTab({ followers: null, following: null });
+        setSucceededByTab({ followers: false, following: false });
         return;
       }
 
+      const seq = ++requestSeqRef.current[kind];
       setPrivateBlocked(false);
-      setLoading(true);
-      setError(null);
+      setLoadingByTab((prev) => ({ ...prev, [kind]: true }));
+      setErrorsByTab((prev) => ({ ...prev, [kind]: null }));
       setActionError(null);
 
       try {
         const list = await fetchFollowList({
           targetUserId,
           kind,
-          currentUserId,
         });
-        setUsers(list);
+        if (seq !== requestSeqRef.current[kind]) return;
+        setListsByTab((prev) => ({ ...prev, [kind]: list }));
+        setSucceededByTab((prev) => ({ ...prev, [kind]: true }));
+        setErrorsByTab((prev) => ({ ...prev, [kind]: null }));
+        onListCountSynced?.(kind, list.length);
       } catch (err: any) {
+        if (seq !== requestSeqRef.current[kind]) return;
+        console.error(`Failed to load ${kind} list:`, err);
         const msg = String(err?.message || 'Could not load list.');
-        if (msg.toLowerCase().includes('private') && !isOwner) {
-          setPrivateBlocked(true);
-          setError(null);
-        } else {
-          setError(msg);
-        }
-        setUsers([]);
+        setErrorsByTab((prev) => ({ ...prev, [kind]: msg }));
+        setListsByTab((prev) => ({ ...prev, [kind]: [] }));
+        setSucceededByTab((prev) => ({ ...prev, [kind]: false }));
       } finally {
-        setLoading(false);
+        if (seq === requestSeqRef.current[kind]) {
+          setLoadingByTab((prev) => ({ ...prev, [kind]: false }));
+        }
       }
     },
-    [open, targetUserId, viewerCanSee, isOwner, currentUserId]
+    [open, targetUserId, viewerCanSee, isOwner, onListCountSynced]
   );
 
   const loadPendingRequests = useCallback(async () => {
@@ -178,16 +199,108 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
   }, [open, isOwner, isPublic, currentUserId]);
 
   useEffect(() => {
-    if (open) {
-      loadList(activeTab);
-    }
-  }, [open, activeTab, loadList]);
+    if (!open) return;
+    setActiveTab(initialTab);
+    setSearchQuery('');
+    setActionError(null);
+    setConfirmRemoveUser(null);
+    setConfirmUnfollowUser(null);
+    setShowRequestsView(false);
+    setRequestActionError(null);
+    setRequestToast(null);
+    setListsByTab({ followers: [], following: [] });
+    setErrorsByTab({ followers: null, following: null });
+    setSucceededByTab({ followers: false, following: false });
 
+    loadList('followers');
+    loadList('following');
+    loadPendingRequests();
+  }, [open, initialTab, targetUserId, loadList, loadPendingRequests]);
+
+  // Refresh Followers list when a follow request is accepted, someone follows me, or window regains focus
   useEffect(() => {
-    if (open) {
-      loadPendingRequests();
+    if (!open || !targetUserId || (!viewerCanSee && !isOwner)) return;
+
+    const handleFollowersEvent = (evt: Event) => {
+      const customEvt = evt as CustomEvent<{ userId?: string } | undefined>;
+      const eventUserId = customEvt?.detail?.userId;
+      if (!eventUserId || eventUserId === targetUserId) {
+        loadList('followers');
+      }
+    };
+
+    const handleNotifEvent = () => {
+      if (isOwner) {
+        loadList('followers');
+        loadPendingRequests();
+      }
+    };
+
+    const handleWindowFocus = () => {
+      loadList('followers');
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        loadList('followers');
+      }
+    };
+
+    window.addEventListener(FOLLOWERS_REFRESH_EVENT, handleFollowersEvent);
+    window.addEventListener(NOTIFICATIONS_REFRESH_EVENT, handleNotifEvent);
+    window.addEventListener('focus', handleWindowFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    if (isSupabaseConfigured) {
+      channel = supabase.channel(`follow-sheet-${targetUserId}`);
+      if (isOwner) {
+        channel = channel.on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'notifications',
+            filter: `user_id=eq.${targetUserId}`,
+          },
+          () => {
+            loadList('followers');
+            loadPendingRequests();
+          }
+        );
+      }
+      channel = channel
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'user_follows',
+          },
+          () => {
+            loadList('followers');
+          }
+        )
+        .subscribe();
     }
-  }, [open, loadPendingRequests]);
+
+    return () => {
+      window.removeEventListener(FOLLOWERS_REFRESH_EVENT, handleFollowersEvent);
+      window.removeEventListener(NOTIFICATIONS_REFRESH_EVENT, handleNotifEvent);
+      window.removeEventListener('focus', handleWindowFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (channel) {
+        supabase.removeChannel(channel);
+      }
+    };
+  }, [open, targetUserId, viewerCanSee, isOwner, loadList, loadPendingRequests]);
+
+  const handleSelectTab = (tab: FollowListKind) => {
+    setActiveTab(tab);
+    if (!loadingByTab[tab] && (!succeededByTab[tab] || errorsByTab[tab])) {
+      loadList(tab);
+    }
+  };
 
   const filteredUsers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -215,13 +328,18 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
       const nowFollowing = result === 'following';
       const nowRequested = result === 'requested';
 
-      setUsers((prev) =>
-        prev.map((u) =>
+      setListsByTab((prev) => ({
+        followers: prev.followers.map((u) =>
           u.id === row.id
             ? { ...u, iFollow: nowFollowing, requested: nowRequested }
             : u
-        )
-      );
+        ),
+        following: prev.following.map((u) =>
+          u.id === row.id
+            ? { ...u, iFollow: nowFollowing, requested: nowRequested }
+            : u
+        ),
+      }));
 
       if (isOwner && nowFollowing) {
         onCountsDelta?.({ followingDelta: 1 });
@@ -254,11 +372,14 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
     setBusyUserIds((prev) => ({ ...prev, [row.id]: true }));
 
     // Optimistic update
-    setUsers((prev) =>
-      prev.map((u) =>
+    setListsByTab((prev) => ({
+      followers: prev.followers.map((u) =>
         u.id === row.id ? { ...u, iFollow: false, requested: false } : u
-      )
-    );
+      ),
+      following: prev.following.map((u) =>
+        u.id === row.id ? { ...u, iFollow: false, requested: false } : u
+      ),
+    }));
     if (isOwner && mode === 'unfollow' && prevFollowing) {
       onCountsDelta?.({ followingDelta: -1 });
     }
@@ -268,13 +389,18 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
       await unfollowUser(row.id);
     } catch (err: any) {
       // Roll back on failure
-      setUsers((prev) =>
-        prev.map((u) =>
+      setListsByTab((prev) => ({
+        followers: prev.followers.map((u) =>
           u.id === row.id
             ? { ...u, iFollow: prevFollowing, requested: prevRequested }
             : u
-        )
-      );
+        ),
+        following: prev.following.map((u) =>
+          u.id === row.id
+            ? { ...u, iFollow: prevFollowing, requested: prevRequested }
+            : u
+        ),
+      }));
       if (isOwner && mode === 'unfollow' && prevFollowing) {
         onCountsDelta?.({ followingDelta: 1 });
       }
@@ -315,12 +441,15 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
     if (!confirmRemoveUser || removingBusy || !isOwner) return;
 
     const target = confirmRemoveUser;
-    const previousUsers = users;
+    const previousFollowers = listsByTab.followers;
     setRemovingBusy(true);
     setActionError(null);
 
     // Optimistic removal and count decrement
-    setUsers((prev) => prev.filter((u) => u.id !== target.id));
+    setListsByTab((prev) => ({
+      ...prev,
+      followers: prev.followers.filter((u) => u.id !== target.id),
+    }));
     onCountsDelta?.({ followersDelta: -1 });
     setConfirmRemoveUser(null);
 
@@ -328,7 +457,10 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
       await removeFollower(target.id);
     } catch (err: any) {
       // Roll back on failure
-      setUsers(previousUsers);
+      setListsByTab((prev) => ({
+        ...prev,
+        followers: previousFollowers,
+      }));
       onCountsDelta?.({ followersDelta: 1 });
       setActionError(err?.message || 'Could not remove follower.');
     } finally {
@@ -360,8 +492,9 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
         : 'Request deleted';
       setRequestToast(msg);
       emitNotificationsRefresh();
-      if (accept && activeTab === 'followers') {
-        loadList('followers');
+      if (accept) {
+        await loadList('followers');
+        emitFollowersRefresh(targetUserId);
       }
     } catch (err: any) {
       setFollowRequests(prevRequests);
@@ -427,7 +560,7 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
         <div className="flex border-b border-outline-variant/20 px-2">
           <button
             type="button"
-            onClick={() => setActiveTab('followers')}
+            onClick={() => handleSelectTab('followers')}
             className={`flex-1 py-2.5 text-center font-label-md text-label-md font-semibold border-b-2 transition-colors ${
               activeTab === 'followers'
                 ? 'border-primary text-primary'
@@ -435,11 +568,15 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
             }`}
           >
             Followers
-            {typeof followersCount === 'number' ? ` (${followersCount})` : ''}
+            {succeededByTab.followers
+              ? ` (${listsByTab.followers.length})`
+              : !errorsByTab.followers && typeof followersCount === 'number'
+              ? ` (${followersCount})`
+              : ''}
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('following')}
+            onClick={() => handleSelectTab('following')}
             className={`flex-1 py-2.5 text-center font-label-md text-label-md font-semibold border-b-2 transition-colors ${
               activeTab === 'following'
                 ? 'border-primary text-primary'
@@ -447,7 +584,11 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
             }`}
           >
             Following
-            {typeof followingCount === 'number' ? ` (${followingCount})` : ''}
+            {succeededByTab.following
+              ? ` (${listsByTab.following.length})`
+              : !errorsByTab.following && typeof followingCount === 'number'
+              ? ` (${followingCount})`
+              : ''}
           </button>
         </div>
 
@@ -567,7 +708,7 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
                     Retry
                   </button>
                 </div>
-              ) : filteredUsers.length === 0 ? (
+              ) : hasSucceeded && filteredUsers.length === 0 ? (
                 <div className="py-10 px-4 text-center flex flex-col items-center gap-2">
                   <span className="material-symbols-outlined text-[36px] text-on-surface-variant">
                     {searchQuery.trim() ? 'search_off' : 'group'}
@@ -576,7 +717,7 @@ export const FollowListSheet: React.FC<FollowListSheetProps> = ({
                     {searchQuery.trim()
                       ? `No results for "${searchQuery.trim()}".`
                       : activeTab === 'followers'
-                      ? 'No followers yet. Share your profile!'
+                      ? 'No followers yet'
                       : 'Not following anyone yet.'}
                   </p>
                 </div>

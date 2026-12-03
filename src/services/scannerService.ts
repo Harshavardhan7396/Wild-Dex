@@ -260,30 +260,38 @@ export async function enrichScanResult(
     curatedMatch?.id ||
     (iNatTaxonId ? `inat-${iNatTaxonId}` : result.scientificName.toLowerCase().replace(/[^a-z0-9]+/g, '-'));
 
+  const quickFactsObj =
+    result.quickFacts && !Array.isArray(result.quickFacts) ? result.quickFacts : {};
+  const habitatText = quickFactsObj.habitat || result.quickFactsList?.[0] || '';
+  const dietText = quickFactsObj.diet || '';
+  const lifespanText = quickFactsObj.lifespan || '';
+
   // Pre-seed species cache so View Details works seamlessly
   const synthesizedSpecies: Species = {
     id: matchedSpeciesId,
-    commonName: result.commonName,
-    scientificName: result.scientificName,
+    commonName: result.commonName || 'Unknown',
+    scientificName: result.scientificName || '',
     taxonomy: {
       kingdom: 'Plantae / Animalia',
       phylum: 'Vertebrata / Arthropoda',
-      class: result.category,
+      class: result.category || 'other',
       order: '',
       family: '',
-      genus: result.scientificName.split(' ')[0],
-      species: result.scientificName,
+      genus: (result.scientificName || '').split(' ')[0] || '',
+      species: result.scientificName || '',
     },
     category: (result.category === 'other' ? 'mammals' : result.category) as Species['category'],
-    conservationStatus: conservationStatusCode || (result.safetyFlags.endangered ? 'EN' : 'LC'),
-    statusLabel: result.safetyFlags.endangered ? 'In Danger' : 'Common, Not in Danger',
-    rarity: result.confidence > 0.9 && result.safetyFlags.endangered ? 'Very Rare' : 'Common',
-    nativeRegion: result.quickFacts.habitat || 'Global Biome',
-    habitat: result.quickFacts.habitat || 'Natural Habitat',
-    biomes: ['Field Observation Site', result.quickFacts.habitat || 'Ecosystem'],
+    conservationStatus: conservationStatusCode || (result.safetyFlags?.endangered ? 'EN' : 'LC'),
+    statusLabel: result.safetyFlags?.endangered ? 'In Danger' : 'Common, Not in Danger',
+    rarity: result.confidence > 0.9 && result.safetyFlags?.endangered ? 'Very Rare' : 'Common',
+    nativeRegion: habitatText || 'Global Biome',
+    habitat: habitatText || 'Natural Habitat',
+    biomes: ['Field Observation Site', habitatText || 'Ecosystem'],
     description:
       wikiDescription ||
-      `Identified with ${(result.confidence * 100).toFixed(0)}% match score. Notes: ${result.reasoning}`,
+      (result.reasoning
+        ? `Identified with ${(result.confidence * 100).toFixed(0)}% match score. Notes: ${result.reasoning}`
+        : `Identified as ${result.commonName || 'species'}.`),
     source: (iNatTaxonId ? 'iNaturalist' : 'AI-generated') as Species['source'],
     photoUrl: enrichedPhotos[0] || userPhoto || (curatedMatch ? curatedMatch.photoUrl : ''),
     photoCredit: photoCredit || 'Verified Community Observation',
@@ -291,16 +299,16 @@ export async function enrichScanResult(
     coordinates: { latitude: 37.7749, longitude: -122.4194 },
     preyGuild: {
       category:
-        result.quickFacts.diet.toLowerCase().includes('carnivore') ||
-        result.quickFacts.diet.toLowerCase().includes('rodent')
+        dietText.toLowerCase().includes('carnivore') ||
+        dietText.toLowerCase().includes('rodent')
           ? 'Carnivore'
           : 'Herbivore / Generalist',
-      description: result.quickFacts.diet,
+      description: dietText || 'Varies by species',
       items: [
         {
-          name: result.quickFacts.diet.split(',')[0] || result.quickFacts.diet,
+          name: dietText.split(',')[0] || dietText || 'Varied diet',
           percentage: 85,
-          description: result.quickFacts.diet,
+          description: dietText || 'Varies by species',
           photoUrl: enrichedPhotos[0] || userPhoto || '',
         },
       ],
@@ -322,7 +330,7 @@ export async function enrichScanResult(
         name: 'Adult Specimen',
         subtitle: 'Mature Phase',
         badge: 'Adult',
-        duration: result.quickFacts.lifespan,
+        duration: lifespanText || 'Varies by species',
         description: 'Full maturity and foraging lifecycle.',
         keyMilestones: [{ title: 'Maturity', detail: 'Active breeding and ecosystem participation.' }],
         imageUrl: enrichedPhotos[0] || userPhoto || '',
@@ -331,7 +339,9 @@ export async function enrichScanResult(
     ],
   };
 
-  saveSpeciesToCache(synthesizedSpecies);
+  try {
+    saveSpeciesToCache(synthesizedSpecies);
+  } catch {}
 
   return {
     ...result,
@@ -358,13 +368,21 @@ function normalizeCategory(cat?: string): SpecimenScanResult['category'] {
   return 'other';
 }
 
+function normalizePhotoQuality(raw?: unknown): SpecimenScanResult['photoQuality'] {
+  if (typeof raw !== 'string') return undefined;
+  const val = raw.trim().toLowerCase();
+  if (val === 'good' || val === 'fair' || val === 'poor') return val;
+  return undefined;
+}
+
 /**
  * Send specimen image to Supabase Edge Function 'scan' with single request execution
  */
 export async function scanSpecimenImage(
   imageDataUrl: string,
   categoryOrTestCaseId = 'all',
-  testCaseId?: string
+  testCaseId?: string,
+  options?: { secondLook?: boolean }
 ): Promise<EnrichedSpecimenScanResult> {
   // If running predefined test case offline
   let selectedTestCase = testCaseId;
@@ -400,6 +418,21 @@ export async function scanSpecimenImage(
     ? compressedDataUrl.split(',')[1]
     : compressedDataUrl;
 
+  const isSecondLookRequest = Boolean(options?.secondLook);
+  const requestBody: {
+    imageBase64: string;
+    mimeType: string;
+    category: string;
+    secondLook?: boolean;
+  } = {
+    imageBase64,
+    mimeType: 'image/jpeg',
+    category,
+  };
+  if (isSecondLookRequest) {
+    requestBody.secondLook = true;
+  }
+
   // Send request to supabase.functions.invoke('scan') with 45-second timeout
   try {
     const abortController = new AbortController();
@@ -408,11 +441,7 @@ export async function scanSpecimenImage(
     let invokeResult: any;
     try {
       invokeResult = await supabase.functions.invoke('scan', {
-        body: {
-          imageBase64,
-          mimeType: 'image/jpeg',
-          category,
-        },
+        body: requestBody,
         timeout: 45000,
         signal: abortController.signal,
       });
@@ -491,64 +520,150 @@ export async function scanSpecimenImage(
     }
 
     const payload = data?.data || data;
-    if (!payload || (!payload.commonName && !payload.scientificName)) {
+    if (!payload || typeof payload !== 'object') {
       throw new Error('No taxonomic identification returned from scan function. Please try another photo.');
     }
 
-    // Requirement 2: Map commonName, scientificName, category, confidence (0 to 1), alternateMatches, safetyFlags and quickFacts
+    const rawConfidence =
+      typeof payload.confidence === 'number' && Number.isFinite(payload.confidence)
+        ? Math.max(0, Math.min(1, payload.confidence))
+        : undefined;
+    const confidence = rawConfidence ?? 0;
+
+    const rawSafety = payload.safetyFlags as any;
+    const safetyFlagList: string[] = Array.isArray(rawSafety)
+      ? rawSafety.map((s: any) => String(s || '').trim().toLowerCase()).filter(Boolean)
+      : rawSafety && typeof rawSafety === 'object'
+      ? Object.entries(rawSafety)
+          .filter(([k, v]) => Boolean(v) && k !== 'harmless')
+          .map(([k]) => k.toLowerCase())
+      : [];
+
+    const isVenomous = Array.isArray(rawSafety)
+      ? safetyFlagList.includes('venomous')
+      : Boolean(rawSafety?.venomous);
+    const isToxic = Array.isArray(rawSafety)
+      ? safetyFlagList.includes('toxic') || safetyFlagList.includes('poisonous')
+      : Boolean(rawSafety?.toxic || rawSafety?.poisonous);
+    const isEndangered = Array.isArray(rawSafety)
+      ? safetyFlagList.includes('endangered')
+      : Boolean(rawSafety?.endangered);
+    const isInvasive = Array.isArray(rawSafety)
+      ? safetyFlagList.includes('invasive')
+      : Boolean(rawSafety?.invasive);
+
+    const rawAlternates = Array.isArray(payload.alternateMatches)
+      ? payload.alternateMatches
+      : Array.isArray(payload.top3AlternateMatches)
+      ? payload.top3AlternateMatches
+      : [];
+
+    const alternateMatches = rawAlternates
+      .filter((m: any) => m && (m.commonName || m.name || m.scientificName))
+      .slice(0, 3)
+      .map((m: any) => ({
+        commonName: String(m.commonName || m.name || m.scientificName || '').trim(),
+        scientificName: String(m.scientificName || '').trim(),
+        confidence:
+          typeof m.confidence === 'number' && Number.isFinite(m.confidence)
+            ? Math.max(0, Math.min(1, m.confidence))
+            : undefined,
+        distinctionReason: m.distinctionReason || m.reason ? String(m.distinctionReason || m.reason).trim() : undefined,
+      }));
+
+    const lookAlikes = Array.isArray(payload.lookAlikes)
+      ? payload.lookAlikes
+          .filter((l: any) => l && (l.commonName || l.scientificName))
+          .map((l: any) => ({
+            commonName: String(l.commonName || l.scientificName || '').trim(),
+            scientificName: String(l.scientificName || '').trim(),
+            howToTellApart: String(l.howToTellApart || '').trim(),
+          }))
+      : undefined;
+
+    const uncertaintyReasons = Array.isArray(payload.uncertaintyReasons)
+      ? payload.uncertaintyReasons
+          .map((r: any) => String(r || '').trim())
+          .filter(Boolean)
+      : undefined;
+
+    const quickFactsList = Array.isArray(payload.quickFacts)
+      ? payload.quickFacts.map((f: any) => String(f || '').trim()).filter(Boolean)
+      : undefined;
+
+    const quickFactsObjPayload =
+      payload.quickFacts && !Array.isArray(payload.quickFacts) && typeof payload.quickFacts === 'object'
+        ? {
+            habitat: payload.quickFacts.habitat ? String(payload.quickFacts.habitat).trim() : undefined,
+            diet: payload.quickFacts.diet ? String(payload.quickFacts.diet).trim() : undefined,
+            lifespan: payload.quickFacts.lifespan ? String(payload.quickFacts.lifespan).trim() : undefined,
+            size: payload.quickFacts.size ? String(payload.quickFacts.size).trim() : undefined,
+          }
+        : {};
+
+    const commonName =
+      typeof payload.commonName === 'string' && payload.commonName.trim()
+        ? payload.commonName.trim()
+        : 'Unknown';
+    const scientificName =
+      typeof payload.scientificName === 'string' ? payload.scientificName.trim() : '';
+
     const mappedResult: SpecimenScanResult = {
-      commonName: payload.commonName || 'Unknown Organism',
-      scientificName: payload.scientificName || 'Indeterminate sp.',
+      commonName,
+      scientificName,
       category: normalizeCategory(payload.category),
-      confidence: typeof payload.confidence === 'number' ? Math.max(0, Math.min(1, payload.confidence)) : 0.85,
+      confidence,
+      hasConfidence: rawConfidence !== undefined,
+      photoQuality: normalizePhotoQuality(payload.photoQuality),
+      needsExpert: typeof payload.needsExpert === 'boolean' ? payload.needsExpert : undefined,
       notASpecies: Boolean(
         payload.notASpecies ||
-        payload.confidence === 0 ||
-        payload.commonName?.toLowerCase().includes('not a living')
+          confidence === 0 ||
+          commonName.toLowerCase() === 'unknown' ||
+          commonName.toLowerCase().includes('not a living')
       ),
-      taxonomicRank: payload.taxonomicRank || (payload.scientificName?.includes(' sp.') ? 'genus' : 'species'),
-      reasoning: payload.reasoning || `Morphological traits analyzed with ${(((payload.confidence ?? 0.85)) * 100).toFixed(0)}% confidence score.`,
-      safetyFlags: (() => {
-        const raw = payload.safetyFlags as any;
-        if (Array.isArray(raw)) {
-          const lowerSet = new Set(raw.map((s: any) => String(s || '').trim().toLowerCase()));
-          const venomous = lowerSet.has('venomous');
-          const toxic = lowerSet.has('toxic') || lowerSet.has('poisonous');
-          const endangered = lowerSet.has('endangered');
-          const invasive = lowerSet.has('invasive');
-          return {
-            venomous,
-            toxic,
-            endangered,
-            invasive,
-            harmless: lowerSet.has('harmless') || (!venomous && !toxic),
-          };
-        }
-        const venomous = Boolean(raw?.venomous);
-        const toxic = Boolean(raw?.toxic);
-        return {
-          venomous,
-          toxic,
-          endangered: Boolean(raw?.endangered),
-          invasive: Boolean(raw?.invasive),
-          harmless: Boolean(raw?.harmless ?? (!venomous && !toxic)),
-        };
-      })(),
-      top3AlternateMatches: (payload.alternateMatches || payload.top3AlternateMatches || []).map((m: any) => ({
-        commonName: m.commonName || m.name || '',
-        scientificName: m.scientificName || '',
-        confidence: typeof m.confidence === 'number' ? m.confidence : 0,
-        distinctionReason: m.distinctionReason || m.reason || 'Candidate alternate species.',
-      })),
-      quickFacts: {
-        habitat: payload.quickFacts?.habitat || 'Diverse natural habitats',
-        diet: payload.quickFacts?.diet || 'Omnivorous / Herbivorous / Carnivorous',
-        lifespan: payload.quickFacts?.lifespan || 'Varies by environmental factors',
-        size: payload.quickFacts?.size || 'Standard adult morphological range',
+      taxonomicRank: payload.taxonomicRank || (scientificName.includes(' sp.') ? 'genus' : 'species'),
+      reasoning: typeof payload.reasoning === 'string' ? payload.reasoning.trim() : undefined,
+      safetyFlags: {
+        venomous: isVenomous,
+        toxic: isToxic,
+        endangered: isEndangered,
+        invasive: isInvasive,
+        harmless: Boolean(
+          Array.isArray(rawSafety)
+            ? safetyFlagList.includes('harmless') || (!isVenomous && !isToxic)
+            : rawSafety?.harmless ?? (!isVenomous && !isToxic)
+        ),
       },
+      safetyFlagList,
+      alternateMatches,
+      top3AlternateMatches: alternateMatches,
+      lookAlikes,
+      uncertaintyReasons,
+      quickFacts: quickFactsObjPayload,
+      quickFactsList,
+      scansLeft:
+        typeof payload.scansLeft === 'number' && Number.isFinite(payload.scansLeft)
+          ? payload.scansLeft
+          : undefined,
+      secondLook:
+        typeof payload.secondLook === 'boolean'
+          ? payload.secondLook
+          : isSecondLookRequest || undefined,
     };
 
-    // Enrich with real iNaturalist & Wikipedia photos
+    // Enrich with real iNaturalist & Wikipedia photos (skip heavy external fetches if Unknown/0)
+    if (
+      mappedResult.commonName.toLowerCase() === 'unknown' ||
+      mappedResult.confidence === 0 ||
+      mappedResult.notASpecies
+    ) {
+      return {
+        ...mappedResult,
+        enrichedPhotos: compressedDataUrl ? [compressedDataUrl] : [],
+      };
+    }
+
     const enriched = await enrichScanResult(mappedResult, compressedDataUrl);
     return enriched;
   } catch (err: any) {
@@ -602,3 +717,73 @@ export function getScannerTestCase(testCaseId: string): ScannerTestCase | undefi
 export function getAllScannerTestCases(): ScannerTestCase[] {
   return SCANNER_TEST_CASES;
 }
+
+export type ScanFeedbackOutcome = 'correct' | 'wrong' | 'not_sure';
+
+export interface SubmitScanFeedbackParams {
+  predictedName: string;
+  predictedScientific?: string | null;
+  confidence?: number | null;
+  category?: string | null;
+  outcome: ScanFeedbackOutcome;
+  correctName?: string | null;
+  secondLook?: boolean;
+}
+
+/**
+ * Submit one accuracy feedback row for a scan result into `scan_feedback`.
+ * Never sends photo data.
+ */
+export async function submitScanFeedback(params: SubmitScanFeedbackParams): Promise<void> {
+  try {
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      throw new Error('Please sign in to send feedback.');
+    }
+
+    const predictedName = (params.predictedName || '').trim().slice(0, 120);
+    if (!predictedName) {
+      throw new Error('Missing species name for feedback.');
+    }
+
+    const rawSci = (params.predictedScientific || '').trim();
+    const predictedScientific =
+      rawSci && rawSci.toUpperCase() !== 'N/A' ? rawSci.slice(0, 160) : null;
+
+    const confidence =
+      typeof params.confidence === 'number' && Number.isFinite(params.confidence)
+        ? Math.max(0, Math.min(1, params.confidence))
+        : null;
+
+    const category = (params.category || '').trim() || null;
+
+    const rawCorrect =
+      params.outcome === 'wrong' ? (params.correctName || '').trim().slice(0, 100) : '';
+    const correctName = rawCorrect.length > 0 ? rawCorrect : null;
+
+    const { error } = await supabase.from('scan_feedback').insert([
+      {
+        user_id: user.id,
+        predicted_name: predictedName,
+        predicted_scientific: predictedScientific,
+        confidence,
+        category,
+        outcome: params.outcome,
+        correct_name: correctName,
+        second_look: Boolean(params.secondLook),
+      },
+    ]);
+
+    if (error) {
+      throw new Error(error.message || 'Could not save feedback. Please try again.');
+    }
+  } catch (err: any) {
+    console.error('Failed to submit scan feedback:', err);
+    throw new Error(err?.message || 'Could not save feedback. Please try again.');
+  }
+}
+

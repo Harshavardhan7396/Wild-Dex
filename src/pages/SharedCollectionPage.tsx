@@ -1227,13 +1227,18 @@ export const SharedCollectionPage: React.FC = () => {
                             </div>
                           )}
                         </div>
-                        <div className="p-2">
+                        <div className="p-2 space-y-1">
                           <p className="font-label-sm text-xs font-bold text-on-surface truncate">
                             {item.commonName}
                           </p>
                           <p className="font-body-sm text-[11px] text-on-surface-variant italic truncate">
                             {item.scientificName}
                           </p>
+                          {item.idStatus === 'unsure' && (
+                            <span className="inline-block px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
+                              Unconfirmed
+                            </span>
+                          )}
                         </div>
                       </button>
                     );

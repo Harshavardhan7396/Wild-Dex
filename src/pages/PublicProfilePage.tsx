@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import {
+  FOLLOWERS_REFRESH_EVENT,
   FollowListKind,
   PUBLIC_SITE_URL,
   ProfileHighlightAlbum,
@@ -9,17 +10,21 @@ import {
   PublicUserPost,
   PublicCollectionItem,
   UserRelationship,
+  emitFollowersRefresh,
   getProfileByUsername,
   fetchMyCommunityPosts,
   fetchProfileHighlightAlbums,
   fetchPublicUserPosts,
   fetchPublicUserCollection,
   fetchRelationship,
+  fetchUserFollowCounts,
   followUser,
   unfollowUser,
   blockUser,
   reportUser,
 } from '../services/publicProfileService';
+import { NOTIFICATIONS_REFRESH_EVENT } from '../services/notificationsService';
+import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import {
   FollowListSheet,
   FollowCountsDelta,
@@ -454,6 +459,7 @@ export const PublicProfilePage: React.FC = () => {
         if (!prevProfile.canView) {
           loadVisibleProfileContent(profile.id, false);
         }
+        emitFollowersRefresh(profile.id);
       } else {
         setRelationship((prev) => ({
           ...prev,
@@ -510,6 +516,7 @@ export const PublicProfilePage: React.FC = () => {
 
     try {
       await unfollowUser(profile.id);
+      emitFollowersRefresh(profile.id);
       if (!nextCanView) {
         setPosts([]);
         setUserQuestions([]);
@@ -690,6 +697,97 @@ export const PublicProfilePage: React.FC = () => {
         : prev
     );
   };
+
+  const handleListCountSynced = useCallback((kind: FollowListKind, count: number) => {
+    setProfile((prev) =>
+      prev
+        ? {
+            ...prev,
+            followersCount: kind === 'followers' ? count : prev.followersCount,
+            followingCount: kind === 'following' ? count : prev.followingCount,
+          }
+        : prev
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!profile?.id || (!canViewProfile && !isOwnProfile)) return;
+    const targetId = profile.id;
+
+    const refreshCounts = () => {
+      fetchUserFollowCounts(targetId)
+        .then((counts) => {
+          setProfile((prev) =>
+            prev && prev.id === targetId
+              ? {
+                  ...prev,
+                  followersCount: counts.followersCount,
+                  followingCount: counts.followingCount,
+                }
+              : prev
+          );
+        })
+        .catch(() => {});
+    };
+
+    const handleFollowersEvent = (evt: Event) => {
+      const customEvt = evt as CustomEvent<{ userId?: string } | undefined>;
+      if (!customEvt?.detail?.userId || customEvt.detail.userId === targetId) {
+        refreshCounts();
+      }
+    };
+
+    const handleNotifEvent = () => {
+      if (isOwnProfile) refreshCounts();
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshCounts();
+      }
+    };
+
+    window.addEventListener(FOLLOWERS_REFRESH_EVENT, handleFollowersEvent);
+    window.addEventListener(NOTIFICATIONS_REFRESH_EVENT, handleNotifEvent);
+    window.addEventListener('focus', refreshCounts);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    if (isSupabaseConfigured && isOwnProfile) {
+      channel = supabase
+        .channel(`public-profile-follow-counts-${targetId}`)
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'notifications',
+            filter: `user_id=eq.${targetId}`,
+          },
+          refreshCounts
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'user_follows',
+          },
+          refreshCounts
+        )
+        .subscribe();
+    }
+
+    return () => {
+      window.removeEventListener(FOLLOWERS_REFRESH_EVENT, handleFollowersEvent);
+      window.removeEventListener(NOTIFICATIONS_REFRESH_EVENT, handleNotifEvent);
+      window.removeEventListener('focus', refreshCounts);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (channel) {
+        supabase.removeChannel(channel);
+      }
+    };
+  }, [profile?.id, canViewProfile, isOwnProfile]);
 
   const handleViewerFollowTargetChange = (
     targetId: string,
@@ -1010,11 +1108,12 @@ export const PublicProfilePage: React.FC = () => {
                   ) : (
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                       {collectionItems.map((item) => (
-                        <div
+                        <Link
                           key={item.id}
-                          className="rounded-2xl bg-surface-container-low overflow-hidden border border-outline-variant/20 shadow-sm flex flex-col"
+                          to={`/collection?item=${encodeURIComponent(item.id)}`}
+                          className="rounded-2xl bg-surface-container-low overflow-hidden border border-outline-variant/20 shadow-sm flex flex-col hover:opacity-95 transition-opacity"
                         >
-                          <div className="w-full aspect-square bg-surface-container flex items-center justify-center overflow-hidden">
+                          <div className="relative w-full aspect-square bg-surface-container flex items-center justify-center overflow-hidden">
                             {item.photoUrl ? (
                               <img
                                 src={item.photoUrl}
@@ -1026,13 +1125,18 @@ export const PublicProfilePage: React.FC = () => {
                                 eco
                               </span>
                             )}
+                            {item.idStatus === 'unsure' && (
+                              <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold shadow-sm">
+                                Unconfirmed
+                              </span>
+                            )}
                           </div>
                           <div className="p-2.5">
                             <p className="font-label-md text-label-md font-bold text-on-surface truncate">
                               {item.speciesName}
                             </p>
                           </div>
-                        </div>
+                        </Link>
                       ))}
                     </div>
                   )}
@@ -1104,6 +1208,7 @@ export const PublicProfilePage: React.FC = () => {
               setAuthModalOpen(true);
             }}
             onCountsDelta={handleCountsDelta}
+            onListCountSynced={handleListCountSynced}
             onViewerFollowTargetChange={handleViewerFollowTargetChange}
           />
 

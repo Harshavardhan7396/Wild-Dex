@@ -89,6 +89,7 @@ export interface PublicCollectionItem {
   scientificName: string;
   category: string;
   photoUrl: string;
+  idStatus?: string | null;
   createdAt: string;
 }
 
@@ -127,32 +128,19 @@ function findSpeciesFallbackPhoto(speciesName: string, scientificName: string): 
   return matched?.photoUrl || '';
 }
 
-async function fetchFollowCountsFallback(
-  targetUserId: string
-): Promise<{ followers: number; following: number }> {
-  try {
-    const [followersRes, followingRes] = await Promise.all([
-      supabase
-        .from('user_follows')
-        .select('*', { count: 'exact', head: true })
-        .eq('following_id', targetUserId),
-      supabase
-        .from('user_follows')
-        .select('*', { count: 'exact', head: true })
-        .eq('follower_id', targetUserId),
-    ]);
+export const FOLLOWERS_REFRESH_EVENT = 'wilddex:followers-refresh';
 
-    return {
-      followers: typeof followersRes.count === 'number' ? followersRes.count : 0,
-      following: typeof followingRes.count === 'number' ? followingRes.count : 0,
-    };
-  } catch {
-    return { followers: 0, following: 0 };
-  }
+export function emitFollowersRefresh(userId?: string): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent(FOLLOWERS_REFRESH_EVENT, {
+      detail: userId ? { userId } : undefined,
+    })
+  );
 }
 
 /**
- * Fetch exact followers & following counts from user_follows for a userId.
+ * Fetch followers & following counts via follow_list RPC for a userId.
  */
 export async function fetchUserFollowCounts(
   targetUserId: string
@@ -161,10 +149,13 @@ export async function fetchUserFollowCounts(
     return { followersCount: 0, followingCount: 0 };
   }
   try {
-    const counts = await fetchFollowCountsFallback(targetUserId);
+    const [followersList, followingList] = await Promise.all([
+      fetchFollowList({ targetUserId, kind: 'followers' }),
+      fetchFollowList({ targetUserId, kind: 'following' }),
+    ]);
     return {
-      followersCount: counts.followers,
-      followingCount: counts.following,
+      followersCount: followersList.length,
+      followingCount: followingList.length,
     };
   } catch (err) {
     console.error('Error fetching user follow counts:', err);
@@ -377,14 +368,16 @@ export async function getProfileByUsername(
       normalizeCount(row.posts);
 
     const needsFollowCounts =
-      Boolean(userId) && (followersCount === null || followingCount === null);
+      Boolean(userId) &&
+      (canView || isMe) &&
+      (followersCount === null || followingCount === null);
     const needsPostsCount =
       Boolean(userId) && postsCount === null && (canView || isMe);
 
     if (needsFollowCounts || needsPostsCount) {
       const [counts, resolvedPostsCount] = await Promise.all([
         needsFollowCounts
-          ? fetchFollowCountsFallback(userId)
+          ? fetchUserFollowCounts(userId)
           : Promise.resolve(null),
         needsPostsCount
           ? fetchUserPostsCount(userId, isMe)
@@ -392,8 +385,8 @@ export async function getProfileByUsername(
       ]);
 
       if (counts) {
-        if (followersCount === null) followersCount = counts.followers;
-        if (followingCount === null) followingCount = counts.following;
+        if (followersCount === null) followersCount = counts.followersCount;
+        if (followingCount === null) followingCount = counts.followingCount;
       }
       if (needsPostsCount) {
         postsCount = resolvedPostsCount;
@@ -510,7 +503,7 @@ export async function fetchFollowList(params: {
     throw new Error('Supabase is not configured.');
   }
 
-  const { targetUserId, kind, currentUserId } = params;
+  const { targetUserId, kind } = params;
   if (!targetUserId) return [];
 
   try {
@@ -520,68 +513,23 @@ export async function fetchFollowList(params: {
     });
 
     if (error) {
+      console.error('Error calling follow_list:', error);
       throw new Error(error.message || 'Could not load list.');
     }
 
     const rows = Array.isArray(data) ? data : [];
-    const needsViewerRelationshipHydration =
-      Boolean(currentUserId) &&
-      rows.some(
-        (r: any) =>
-          (r?.i_follow === undefined && r?.is_following === undefined) ||
-          (r?.follows_me === undefined && r?.is_follower === undefined)
-      );
-
-    let viewerFollowingSet = new Set<string>();
-    let viewerFollowersSet = new Set<string>();
-
-    if (needsViewerRelationshipHydration && currentUserId) {
-      try {
-        const [myFollowingIds, myFollowersRes] = await Promise.all([
-          fetchFollowingIds(currentUserId),
-          supabase
-            .from('user_follows')
-            .select('follower_id')
-            .eq('following_id', currentUserId),
-        ]);
-        viewerFollowingSet = new Set(myFollowingIds);
-        viewerFollowersSet = new Set(
-          (myFollowersRes.data || [])
-            .map((r: any) => String(r?.follower_id || ''))
-            .filter(Boolean)
-        );
-      } catch (hydrateErr) {
-        console.warn('Could not hydrate viewer follow flags:', hydrateErr);
-      }
-    }
 
     return rows
-      .filter((row: any) => Boolean(row && (row.id || row.user_id || row.username)))
+      .filter((row: any) => Boolean(row && row.id))
       .map((row: any) => {
-        const id = String(row.id || row.user_id || '');
+        const id = String(row.id);
         const resolvedUsername = String(
           row.username || row.display_name || 'Explorer'
         );
-        const resolvedDisplayName = String(
-          row.display_name || row.username || resolvedUsername
-        );
-
-        const rawIFollow = row.i_follow ?? row.is_following ?? row.following;
-        const rawFollowsMe = row.follows_me ?? row.is_follower;
-        const rawRequested = row.requested ?? row.is_requested;
-
-        const iFollow =
-          typeof rawIFollow === 'boolean'
-            ? rawIFollow
-            : viewerFollowingSet.has(id);
-
-        const followsMe =
-          typeof rawFollowsMe === 'boolean'
-            ? rawFollowsMe
-            : (kind === 'followers' && Boolean(currentUserId) && targetUserId === currentUserId) ||
-              viewerFollowersSet.has(id);
-
-        const requested = Boolean(rawRequested) && !iFollow;
+        const resolvedDisplayName = String(row.display_name || '');
+        const iFollow = Boolean(row.i_follow);
+        const followsMe = Boolean(row.follows_me);
+        const requested = Boolean(row.requested) && !iFollow;
 
         return {
           id,
@@ -595,7 +543,7 @@ export async function fetchFollowList(params: {
       });
   } catch (err: any) {
     console.error('Error calling follow_list:', err);
-    throw err instanceof Error ? err : new Error('Could not load list.');
+    throw err instanceof Error ? err : new Error(String(err?.message || 'Could not load list.'));
   }
 }
 
@@ -759,7 +707,7 @@ export async function fetchPublicUserCollection(
   try {
     const { data, error } = await supabase
       .from('collection_items')
-      .select('id, species_name, scientific_name, category, photo_path, created_at')
+      .select('id, species_name, scientific_name, category, photo_path, id_status, created_at')
       .eq('owner_id', targetUserId)
       .order('created_at', { ascending: false })
       .limit(100);
@@ -791,6 +739,7 @@ export async function fetchPublicUserCollection(
           scientificName: String(row.scientific_name || ''),
           category: String(row.category || ''),
           photoUrl,
+          idStatus: row.id_status ? String(row.id_status) : null,
           createdAt: String(row.created_at || ''),
         };
       })

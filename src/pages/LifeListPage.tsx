@@ -890,11 +890,18 @@ export const LifeListPage: React.FC = () => {
                         <h2 className="font-headline-sm text-[17px] leading-snug text-on-surface group-hover:text-primary font-bold truncate transition-colors">
                           {entry.speciesName}
                         </h2>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0 whitespace-nowrap ${rarityInfo.badgeClass}`}
-                        >
-                          {rarityInfo.label}
-                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {entry.idStatus === 'unsure' && (
+                            <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold whitespace-nowrap">
+                              Unconfirmed
+                            </span>
+                          )}
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0 whitespace-nowrap ${rarityInfo.badgeClass}`}
+                          >
+                            {rarityInfo.label}
+                          </span>
+                        </div>
                       </div>
 
                       {entry.scientificName && (
@@ -982,11 +989,18 @@ export const LifeListPage: React.FC = () => {
                             </span>
                           )}
                         </div>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0 whitespace-nowrap ${rarityInfo.badgeClass}`}
-                        >
-                          {rarityInfo.label}
-                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {entry.idStatus === 'unsure' && (
+                            <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold whitespace-nowrap">
+                              Unconfirmed
+                            </span>
+                          )}
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0 whitespace-nowrap ${rarityInfo.badgeClass}`}
+                          >
+                            {rarityInfo.label}
+                          </span>
+                        </div>
                       </div>
 
                       {entry.scientificName && (

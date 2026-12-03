@@ -5,11 +5,10 @@ import {
   compressImage,
   getAllScannerTestCases,
   EnrichedSpecimenScanResult,
+  submitScanFeedback,
+  ScanFeedbackOutcome,
 } from '../services/scannerService';
-import {
-  SCANNER_SYSTEM_INSTRUCTION,
-  ScannerTestCase,
-} from '../config/scannerPrompt';
+import { ScannerTestCase } from '../config/scannerPrompt';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -20,12 +19,7 @@ import {
   deriveRarityTier,
 } from '../services/supabaseCollectionService';
 import { InfoTooltip } from '../components/common/InfoTooltip';
-import {
-  formatConservationStatus,
-  getConservationMeaning,
-  getMatchScoreMeaning,
-  formatMatchScore,
-} from '../utils/formatters';
+import { getConservationMeaning } from '../utils/formatters';
 import { CareSubjectFormModal, CareSubjectPrefill } from '../components/care/CareSubjectFormModal';
 import { CareSubject, inferCareKindFromCategory } from '../services/careService';
 import {
@@ -81,9 +75,36 @@ export const ScannerPage: React.FC = () => {
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
   const [scanStep, setScanStep] = useState<string>('Starting WildDex AI...');
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
+  const [compressedPhotoPayload, setCompressedPhotoPayload] = useState<string | null>(null);
   const [showResult, setShowResult] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [retryImagePayload, setRetryImagePayload] = useState<string | null>(null);
+
+  // Honest-uncertainty result & second-look states
+  const [selectedCandidateIndex, setSelectedCandidateIndex] = useState<number>(0);
+  const [candidatePhotos, setCandidatePhotos] = useState<
+    Record<string, { url: string | null; loading: boolean }>
+  >({});
+  const [candidatePhotoErrors, setCandidatePhotoErrors] = useState<Record<string, boolean>>({});
+  const [lookAlikesOpen, setLookAlikesOpen] = useState<boolean>(false);
+  const [userConfirmedSelf, setUserConfirmedSelf] = useState<boolean>(false);
+  const [secondLookConfirmOpen, setSecondLookConfirmOpen] = useState<boolean>(false);
+  const [isSecondLookLoading, setIsSecondLookLoading] = useState<boolean>(false);
+  const [secondLookResult, setSecondLookResult] = useState<EnrichedSpecimenScanResult | null>(null);
+  const [secondLookError, setSecondLookError] = useState<string | null>(null);
+  const [hasUsedSecondLook, setHasUsedSecondLook] = useState<boolean>(false);
+
+  // Scan accuracy feedback ("Was this right?")
+  const [feedbackVisible, setFeedbackVisible] = useState<boolean>(false);
+  const [feedbackNoOpen, setFeedbackNoOpen] = useState<boolean>(false);
+  const [feedbackCorrectName, setFeedbackCorrectName] = useState<string>('');
+  const [feedbackSubmitting, setFeedbackSubmitting] = useState<boolean>(false);
+  const [feedbackSubmitted, setFeedbackSubmitted] = useState<boolean>(false);
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
+  const [pendingFeedback, setPendingFeedback] = useState<{
+    outcome: ScanFeedbackOutcome;
+    correctName?: string;
+  } | null>(null);
 
   // 15-second cooldown timer on the scan button after each scan
   useEffect(() => {
@@ -116,11 +137,10 @@ export const ScannerPage: React.FC = () => {
   const [selectedAlbumId, setSelectedAlbumId] = useState('default');
   const [userAlbums, setUserAlbums] = useState<FirebaseAlbum[]>([]);
   const [selectedTestCaseId, setSelectedTestCaseId] = useState<string | null>(null);
-  const [selectedPhotoIndex, setSelectedPhotoIndex] = useState(0);
 
   const testCases = getAllScannerTestCases();
 
-  // Active scan result state (shows result only after a real Gemini response)
+  // Active scan result state (shows result only after a real scan response)
   const [scanResult, setScanResult] = useState<EnrichedSpecimenScanResult | null>(null);
 
   const showToast = (msg: string) => {
@@ -310,11 +330,120 @@ export const ScannerPage: React.FC = () => {
     }
   }, [hasCamera]);
 
+  // Build selectable candidate list (main match + up to 3 alternates)
+  const candidateChoices = React.useMemo(() => {
+    if (!scanResult) return [];
+    const mainName = (scanResult.commonName || '').trim();
+    const mainSci = (scanResult.scientificName || '').trim();
+    const list: Array<{
+      commonName: string;
+      scientificName: string;
+      confidence?: number;
+      category: string;
+      isMain: boolean;
+    }> = [];
+
+    if (mainName && mainName.toLowerCase() !== 'unknown' && scanResult.confidence !== 0) {
+      list.push({
+        commonName: mainName,
+        scientificName: mainSci,
+        confidence: scanResult.hasConfidence === false ? undefined : scanResult.confidence,
+        category: scanResult.category || 'other',
+        isMain: true,
+      });
+    }
+
+    const alts = Array.isArray(scanResult.alternateMatches)
+      ? scanResult.alternateMatches
+      : Array.isArray(scanResult.top3AlternateMatches)
+      ? scanResult.top3AlternateMatches
+      : [];
+
+    for (const alt of alts.slice(0, 3)) {
+      const altName = (alt.commonName || '').trim();
+      const altSci = (alt.scientificName || '').trim();
+      if (!altName && !altSci) continue;
+      list.push({
+        commonName: altName || altSci,
+        scientificName: altSci,
+        confidence: typeof alt.confidence === 'number' ? alt.confidence : undefined,
+        category: scanResult.category || 'other',
+        isMain: false,
+      });
+    }
+
+    return list;
+  }, [scanResult]);
+
+  const selectedCandidate = candidateChoices[selectedCandidateIndex] || candidateChoices[0] || null;
+
+  // Lazy-load iNaturalist autocomplete thumbnails for main match + up to 3 alternates
+  useEffect(() => {
+    if (!scanResult || candidateChoices.length === 0) {
+      setCandidatePhotos({});
+      return;
+    }
+
+    const controller = new AbortController();
+
+    const initialMap: Record<string, { url: string | null; loading: boolean }> = {};
+    candidateChoices.forEach((cand, idx) => {
+      const q = cand.scientificName && cand.scientificName !== 'N/A'
+        ? cand.scientificName
+        : cand.commonName;
+      const key = `${idx}:${q}`;
+      initialMap[key] = { url: null, loading: Boolean(q) };
+    });
+    setCandidatePhotos(initialMap);
+
+    candidateChoices.forEach(async (cand, idx) => {
+      const q = cand.scientificName && cand.scientificName !== 'N/A'
+        ? cand.scientificName
+        : cand.commonName;
+      const key = `${idx}:${q}`;
+      if (!q) return;
+
+      try {
+        const res = await fetch(
+          `https://api.inaturalist.org/v1/taxa/autocomplete?q=${encodeURIComponent(q)}&per_page=1`,
+          { signal: controller.signal }
+        );
+        if (!res.ok) throw new Error(`iNaturalist HTTP ${res.status}`);
+        const json = await res.json();
+        const first = Array.isArray(json?.results) ? json.results[0] : null;
+        const photoUrl =
+          first?.default_photo?.medium_url ||
+          first?.default_photo?.square_url ||
+          first?.default_photo?.url ||
+          null;
+        if (!controller.signal.aborted) {
+          setCandidatePhotos((prev) => ({
+            ...prev,
+            [key]: { url: photoUrl, loading: false },
+          }));
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
+        if (!controller.signal.aborted) {
+          setCandidatePhotos((prev) => ({
+            ...prev,
+            [key]: { url: null, loading: false },
+          }));
+        }
+      }
+    });
+
+    return () => {
+      controller.abort();
+    };
+  }, [scanResult, candidateChoices]);
+
   // Sync collection status directly with Supabase collection_items table
   useEffect(() => {
     let isSubscribed = true;
+    const targetSci = selectedCandidate?.scientificName || scanResult?.scientificName;
     const checkCollectionStatus = async () => {
-      if (!scanResult?.scientificName) {
+      if (!targetSci || targetSci === 'N/A') {
         setIsSavedInDex(false);
         return;
       }
@@ -328,7 +457,7 @@ export const ScannerPage: React.FC = () => {
           .from('collection_items')
           .select('id')
           .eq('owner_id', user.id)
-          .ilike('scientific_name', scanResult.scientificName)
+          .ilike('scientific_name', targetSci)
           .limit(1);
 
         if (isSubscribed) {
@@ -342,7 +471,7 @@ export const ScannerPage: React.FC = () => {
     return () => {
       isSubscribed = false;
     };
-  }, [scanResult]);
+  }, [scanResult, selectedCandidate]);
 
   // Fetch albums for save selection
   useEffect(() => {
@@ -355,6 +484,49 @@ export const ScannerPage: React.FC = () => {
     }
   }, [currentUser]);
 
+  // Reveal "Was this right?" after viewing result for a few seconds or scrolling down
+  useEffect(() => {
+    if (!showResult || isScanning || !scanResult) {
+      setFeedbackVisible(false);
+      return;
+    }
+
+    const common = (scanResult.commonName || '').trim();
+    const conf =
+      typeof scanResult.confidence === 'number' && Number.isFinite(scanResult.confidence)
+        ? scanResult.confidence
+        : 0;
+    const isUnknown =
+      !common ||
+      common.toLowerCase() === 'unknown' ||
+      conf === 0 ||
+      Boolean(scanResult.notASpecies);
+
+    if (isUnknown) {
+      setFeedbackVisible(false);
+      return;
+    }
+
+    if (feedbackVisible) return;
+
+    const initialScrollY = typeof window !== 'undefined' ? window.scrollY : 0;
+    const timer = window.setTimeout(() => {
+      setFeedbackVisible(true);
+    }, 3500);
+
+    const handleScroll = () => {
+      if (typeof window !== 'undefined' && Math.abs(window.scrollY - initialScrollY) >= 20) {
+        setFeedbackVisible(true);
+      }
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('scroll', handleScroll);
+    };
+  }, [showResult, isScanning, scanResult, feedbackVisible]);
+
   // Core specimen identification runner
   const performIdentification = async (imageDataUrl: string, testCaseIdToRun?: string) => {
     if (isScanning || cooldownSeconds > 0) return;
@@ -363,7 +535,23 @@ export const ScannerPage: React.FC = () => {
     setScanError(null);
     setRetryImagePayload(imageDataUrl);
     setShowResult(false);
-    setSelectedPhotoIndex(0);
+    setSelectedCandidateIndex(0);
+    setCandidatePhotoErrors({});
+    setLookAlikesOpen(false);
+    setUserConfirmedSelf(false);
+    setSecondLookConfirmOpen(false);
+    setSecondLookResult(null);
+    setSecondLookError(null);
+    setHasUsedSecondLook(false);
+    setFeedbackVisible(false);
+    setFeedbackNoOpen(false);
+    setFeedbackCorrectName('');
+    setFeedbackSubmitting(false);
+    setFeedbackSubmitted(false);
+    setFeedbackError(null);
+    setPendingFeedback(null);
+    setIsSavedInDex(false);
+    setSaveError(null);
 
     try {
       // If the user is not signed in, show "Please sign in to scan"
@@ -385,23 +573,30 @@ export const ScannerPage: React.FC = () => {
       }
 
       setScanStep('Compressing photo to 768px maximum...');
-      await new Promise((r) => setTimeout(r, 200));
+      const compressedDataUrl = await compressImage(imageDataUrl, 768, 0.7);
+      setCompressedPhotoPayload(compressedDataUrl);
 
       setScanStep('WildDex AI is analyzing this photo...');
-      const enrichedResult = await scanSpecimenImage(imageDataUrl, mode.toLowerCase(), testCaseIdToRun);
+      const enrichedResult = await scanSpecimenImage(compressedDataUrl, mode.toLowerCase(), testCaseIdToRun);
 
-      setScanStep('Finding more photos and information...');
-      await new Promise((r) => setTimeout(r, 300));
+      setScanStep('Checking field details...');
+      await new Promise((r) => setTimeout(r, 200));
 
       setScanResult(enrichedResult);
       setShowResult(true);
 
-      if (enrichedResult.notASpecies) {
-        showToast('Not an animal or plant');
-      } else if (enrichedResult.confidence < 0.6) {
-        showToast('WildDex AI is not sure about this photo');
+      const isUnknown =
+        !enrichedResult.commonName ||
+        enrichedResult.commonName.trim().toLowerCase() === 'unknown' ||
+        enrichedResult.confidence === 0 ||
+        Boolean(enrichedResult.notASpecies);
+
+      if (isUnknown) {
+        showToast('Could not find an animal or plant in this photo');
+      } else if (enrichedResult.confidence < 0.8) {
+        showToast('WildDex AI is not completely sure — please double-check');
       } else {
-        showToast(`Identified ${enrichedResult.commonName} (${(enrichedResult.confidence * 100).toFixed(0)}% sure)`);
+        showToast(`Likely match: ${enrichedResult.commonName}`);
       }
     } catch (err: any) {
       console.error('Scan execution error:', err);
@@ -415,6 +610,138 @@ export const ScannerPage: React.FC = () => {
       setIsScanning(false);
       // Requirement: 15-second cooldown on the scan button after each scan
       setCooldownSeconds(15);
+    }
+  };
+
+  // Run Second Look using the compressed photo already in memory
+  const handleRunSecondLook = async () => {
+    if (
+      isSecondLookLoading ||
+      isScanning ||
+      cooldownSeconds > 0 ||
+      hasUsedSecondLook ||
+      !scanResult
+    ) {
+      return;
+    }
+
+    const payloadPhoto = compressedPhotoPayload || retryImagePayload || capturedImage;
+    if (!payloadPhoto) {
+      setSecondLookError('No photo in memory for a second look. Please retake the photo.');
+      return;
+    }
+
+    setSecondLookConfirmOpen(false);
+    setIsSecondLookLoading(true);
+    setSecondLookError(null);
+
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) {
+        setSecondLookError('Please sign in to get a second look.');
+        showToast('Please sign in to scan');
+        setAuthModalOpen(true);
+        return;
+      }
+
+      const secondResult = await scanSpecimenImage(
+        payloadPhoto,
+        mode.toLowerCase(),
+        undefined,
+        { secondLook: true }
+      );
+      setSecondLookResult(secondResult);
+      setHasUsedSecondLook(true);
+    } catch (err: any) {
+      console.error('Second look error:', err);
+      setSecondLookError(
+        err?.message || 'Could not get a second look right now. Please try again.'
+      );
+    } finally {
+      setIsSecondLookLoading(false);
+      setCooldownSeconds(15);
+    }
+  };
+
+  // Retake photo handler: resets result and returns to live camera
+  const handleRetakePhoto = () => {
+    setShowResult(false);
+    setScanResult(null);
+    setSecondLookResult(null);
+    setSecondLookError(null);
+    setSecondLookConfirmOpen(false);
+    setHasUsedSecondLook(false);
+    setCapturedImage(null);
+    setCompressedPhotoPayload(null);
+    setRetryImagePayload(null);
+    setScanError(null);
+    setSaveError(null);
+    setIsSavedInDex(false);
+    setSelectedCandidateIndex(0);
+    setUserConfirmedSelf(false);
+    setLookAlikesOpen(false);
+    setSelectedTestCaseId(null);
+    setFeedbackVisible(false);
+    setFeedbackNoOpen(false);
+    setFeedbackCorrectName('');
+    setFeedbackSubmitting(false);
+    setFeedbackSubmitted(false);
+    setFeedbackError(null);
+    setPendingFeedback(null);
+    if (!hasCamera) {
+      initCamera();
+    }
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  // Submit scan accuracy feedback (one answer per result, never sends photo)
+  const handleSubmitScanFeedback = async (
+    outcome: ScanFeedbackOutcome,
+    correctNameOverride?: string
+  ) => {
+    if (!scanResult || feedbackSubmitting || feedbackSubmitted) return;
+
+    const trimmedCorrect =
+      outcome === 'wrong'
+        ? (correctNameOverride ?? feedbackCorrectName).trim().slice(0, 100)
+        : undefined;
+
+    setPendingFeedback({ outcome, correctName: trimmedCorrect });
+    setFeedbackSubmitting(true);
+    setFeedbackError(null);
+
+    try {
+      const predictedName = (selectedCandidate?.commonName || scanResult.commonName || '').trim();
+      const predictedScientific =
+        (selectedCandidate?.scientificName || scanResult.scientificName || '').trim() || null;
+      const originalConfidence =
+        typeof scanResult.confidence === 'number' && Number.isFinite(scanResult.confidence)
+          ? scanResult.confidence
+          : null;
+      const category = (selectedCandidate?.category || scanResult.category || '').trim() || null;
+      const isSecondLook = Boolean(
+        secondLookResult || hasUsedSecondLook || scanResult.secondLook
+      );
+
+      await submitScanFeedback({
+        predictedName,
+        predictedScientific,
+        confidence: originalConfidence,
+        category,
+        outcome,
+        correctName: trimmedCorrect,
+        secondLook: isSecondLook,
+      });
+
+      setFeedbackSubmitted(true);
+      setFeedbackNoOpen(false);
+      setPendingFeedback(null);
+    } catch (err: any) {
+      setFeedbackError(err?.message || 'Could not send feedback. Please try again.');
+    } finally {
+      setFeedbackSubmitting(false);
     }
   };
 
@@ -500,14 +827,15 @@ export const ScannerPage: React.FC = () => {
   // ACTION 1: View Details in Species Encyclopedia
   const handleViewDetails = () => {
     if (!scanResult) return;
-    if (scanResult.notASpecies) {
-      showToast('Non-biological item cannot be viewed in species encyclopedia.');
+    if (scanResult.notASpecies || scanResult.confidence === 0) {
+      showToast('No species match to open in encyclopedia.');
       return;
     }
 
+    const chosenSci = selectedCandidate?.scientificName || scanResult.scientificName;
     const routeTarget =
-      scanResult.matchedSpeciesId ||
-      scanResult.scientificName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      (selectedCandidateIndex === 0 && scanResult.matchedSpeciesId) ||
+      (chosenSci || scanResult.commonName || 'species').toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
     navigate(`/species/${encodeURIComponent(routeTarget)}`);
   };
@@ -518,14 +846,28 @@ export const ScannerPage: React.FC = () => {
       console.warn('[Save Warning] No specimen scan result to save.');
       return;
     }
-    if (scanResult.notASpecies) {
-      showToast('Only animals and plants can be saved to your collection.');
+
+    const chosenCommon = (selectedCandidate?.commonName || scanResult.commonName || '').trim();
+    const chosenSci = (selectedCandidate?.scientificName || scanResult.scientificName || '').trim();
+    const chosenCategory = selectedCandidate?.category || scanResult.category || 'other';
+    const effectiveConfidence =
+      typeof selectedCandidate?.confidence === 'number'
+        ? selectedCandidate.confidence
+        : scanResult.confidence ?? 0;
+
+    if (
+      !chosenCommon ||
+      chosenCommon.toLowerCase() === 'unknown' ||
+      scanResult.confidence === 0 ||
+      scanResult.notASpecies
+    ) {
+      showToast('Only identified animals and plants can be saved to your collection.');
       return;
     }
 
     if (isSavingToDex) return;
 
-    // Requirement 2: Before saving, call supabase.auth.getUser(). If there is no real user, show "Please sign in to save" and stop.
+    // Requirement: Before saving, call supabase.auth.getUser(). If there is no real user, show "Please sign in to save" and stop.
     let user: any = null;
     try {
       const { data: userData, error: userError } = await supabase.auth.getUser();
@@ -554,6 +896,7 @@ export const ScannerPage: React.FC = () => {
       try {
         const sourceImage =
           capturedImage ||
+          compressedPhotoPayload ||
           (scanResult.enrichedPhotos && scanResult.enrichedPhotos[0]) ||
           '';
 
@@ -596,20 +939,31 @@ export const ScannerPage: React.FC = () => {
         return;
       }
 
-      // (c) insert into collection_items with owner_id = user.id
+      // (c) determine id_status and insert into collection_items with owner_id = user.id
+      const idStatus: 'ai_guess' | 'unsure' | 'user_confirmed' =
+        effectiveConfidence < 0.8 && userConfirmedSelf
+          ? 'user_confirmed'
+          : effectiveConfidence >= 0.8
+          ? 'ai_guess'
+          : 'unsure';
+
       try {
         const rarity = deriveRarityTier(scanResult.conservationStatusCode);
         const dbRow = {
           owner_id: user.id,
-          album_id: selectedAlbumId && selectedAlbumId !== 'default' && selectedAlbumId !== 'all' ? selectedAlbumId : null,
-          species_name: scanResult.commonName,
-          scientific_name: scanResult.scientificName,
-          category: scanResult.category || 'other',
-          confidence: scanResult.confidence || 0.95,
+          album_id:
+            selectedAlbumId && selectedAlbumId !== 'default' && selectedAlbumId !== 'all'
+              ? selectedAlbumId
+              : null,
+          species_name: chosenCommon,
+          scientific_name: chosenSci,
+          category: chosenCategory,
+          confidence: effectiveConfidence,
           rarity: rarity,
           photo_path: photoPath,
           lat: null,
           lng: null,
+          id_status: idStatus,
           created_at: new Date().toISOString(),
         };
 
@@ -632,11 +986,10 @@ export const ScannerPage: React.FC = () => {
         return;
       }
 
-      // Requirement 4: Show "Saved to My Collection" only after the insert succeeds. On any failure, show the error with a Retry button.
       setIsSavedInDex(true);
       setSaveError(null);
       setShowSaveModal(false);
-      showToast('Saved to My Collection');
+      showToast(idStatus === 'unsure' ? 'Saved as unconfirmed to My Collection' : 'Saved to My Collection');
 
       // Refresh collection list without needing a page reload
       window.dispatchEvent(new CustomEvent('wilddex:collection_updated'));
@@ -681,7 +1034,61 @@ export const ScannerPage: React.FC = () => {
     setShowShareModal(true);
   };
 
-  const isLowConfidence = Boolean(scanResult && scanResult.confidence < 0.6 && !scanResult.notASpecies);
+  const openAskFromScan = () => {
+    if (!scanResult) return;
+    if (!currentUser) {
+      setAuthModalOpen(true);
+      showToast('Please sign in to ask the community');
+      return;
+    }
+
+    const photoSourceUrl =
+      capturedImage ||
+      compressedPhotoPayload ||
+      (scanResult.enrichedPhotos && scanResult.enrichedPhotos[0]) ||
+      '';
+    const activeCat = selectedCandidate?.category || scanResult.category;
+    const category = mapScanCategoryToAskCategory(activeCat);
+
+    const activeName = (selectedCandidate?.commonName || scanResult.commonName || '').trim();
+    const isValidName =
+      Boolean(activeName) &&
+      activeName.toLowerCase() !== 'unknown' &&
+      activeName.toLowerCase() !== 'not a living species';
+
+    const title = isValidName ? `Is this a ${activeName}?`.slice(0, 120) : 'What is this?';
+
+    const suggestedNames: string[] = [];
+    const pushUniqueName = (name?: string) => {
+      const clean = (name || '').trim();
+      if (
+        clean &&
+        clean.toLowerCase() !== 'unknown' &&
+        clean.toLowerCase() !== 'not a living species' &&
+        !suggestedNames.some((n) => n.toLowerCase() === clean.toLowerCase())
+      ) {
+        suggestedNames.push(clean);
+      }
+    };
+    pushUniqueName(scanResult.commonName);
+    for (const alt of scanResult.alternateMatches || scanResult.top3AlternateMatches || []) {
+      if (suggestedNames.length >= 3) break;
+      pushUniqueName(alt.commonName);
+    }
+
+    const description =
+      suggestedNames.length > 0
+        ? `WildDex AI suggested: ${suggestedNames.slice(0, 3).join(', ')}. I am not sure.`
+        : 'I am not sure what this is. Can anyone help identify it?';
+
+    setAskPrefill({
+      photoSourceUrl,
+      category,
+      title,
+      description,
+    });
+    setAskModalOpen(true);
+  };
 
   return (
     <div className="flex flex-col w-full relative select-none overflow-hidden pb-12 max-w-4xl mx-auto">
@@ -1056,287 +1463,329 @@ export const ScannerPage: React.FC = () => {
       </div>
 
       {/* SCAN RESULT SHEET / DISCOVERY DRAWER */}
-      {showResult && !isScanning && scanResult && (
-        <section className="mt-2 mx-margin bg-surface-container-low rounded-3xl p-space-md shadow-xl flex flex-col gap-space-md relative overflow-hidden animate-in fade-in slide-in-from-bottom-8 border border-outline-variant/30">
-          {/* Drag Handle & Header */}
-          <div className="flex flex-col items-center gap-1.5">
-            <div className="w-10 h-1.5 rounded-full bg-outline-variant/60"></div>
-            <div className="w-full flex items-center justify-between pt-1">
-              <div className="flex items-center gap-1.5 text-secondary">
-                <span className="material-symbols-outlined text-[18px]">verified</span>
-                <span className="font-label-sm text-label-sm font-bold tracking-wider uppercase">
-                  {scanResult.notASpecies ? 'Non-Living Object' : 'Taxon Identified'}
-                </span>
-              </div>
-              <span className="font-label-sm text-label-sm text-on-surface-variant font-mono">
-                {scanResult.taxonomicRank.toUpperCase()} LEVEL
-              </span>
-            </div>
-          </div>
+      {showResult && !isScanning && scanResult && (() => {
+        const primaryCommon = (scanResult.commonName || '').trim();
+        const primaryConfidence =
+          typeof scanResult.confidence === 'number' && Number.isFinite(scanResult.confidence)
+            ? scanResult.confidence
+            : 0;
+        const isUnknownOrZero =
+          !primaryCommon ||
+          primaryCommon.toLowerCase() === 'unknown' ||
+          primaryConfidence === 0 ||
+          Boolean(scanResult.notASpecies);
 
-          {/* LOW MATCH SCORE BANNER (If confidence is below 0.6, show "Not sure, try a clearer photo") */}
-          {isLowConfidence && (
-            <div className="p-3.5 rounded-2xl bg-tertiary-container text-on-tertiary shadow-sm flex items-start gap-3 border border-tertiary/20">
-              <span className="material-symbols-outlined text-[24px] text-tertiary-fixed shrink-0 mt-0.5">
-                help
-              </span>
-              <div className="flex flex-col">
-                <span className="font-label-md text-label-md font-bold text-on-tertiary">
-                  WildDex AI is not sure about this photo
-                </span>
-                <p className="font-body-sm text-body-sm opacity-90 mt-1 leading-relaxed">
-                  Match score is {(scanResult.confidence * 100).toFixed(0)}% because the photo may be blurry, far away, or partly hidden. Check the Other Possible Matches below or try taking a closer photo.
+        const latestScansLeft =
+          typeof secondLookResult?.scansLeft === 'number'
+            ? secondLookResult.scansLeft
+            : typeof scanResult.scansLeft === 'number'
+            ? scanResult.scansLeft
+            : undefined;
+
+        const effectiveConfidence =
+          typeof selectedCandidate?.confidence === 'number'
+            ? selectedCandidate.confidence
+            : primaryConfidence;
+
+        // Safety flags parsing (supports string[] or boolean map)
+        const rawFlags: any = scanResult.safetyFlags;
+        const flagSet = new Set<string>(
+          Array.isArray(scanResult.safetyFlagList)
+            ? scanResult.safetyFlagList
+            : Array.isArray(rawFlags)
+            ? rawFlags.map((f: any) => String(f || '').trim().toLowerCase()).filter(Boolean)
+            : []
+        );
+        const isVenomous = Boolean(rawFlags?.venomous || flagSet.has('venomous'));
+        const isToxic = Boolean(
+          rawFlags?.toxic || flagSet.has('toxic') || flagSet.has('poisonous')
+        );
+        const isEndangered = Boolean(rawFlags?.endangered || flagSet.has('endangered'));
+        const isInvasive = Boolean(rawFlags?.invasive || flagSet.has('invasive'));
+        const needsExpert = Boolean(scanResult.needsExpert);
+        const hasRedSafetyAlert = isVenomous || isToxic || needsExpert;
+
+        const cat = (selectedCandidate?.category || scanResult.category || '').trim().toLowerCase();
+        const isFungi =
+          cat === 'fungi' || cat === 'fungus' || cat === 'mushroom' || cat === 'mushrooms';
+        const combinedName = `${selectedCandidate?.commonName || scanResult.commonName || ''} ${
+          selectedCandidate?.scientificName || scanResult.scientificName || ''
+        }`.toLowerCase();
+        const suggestsSnake =
+          /\b(snake|viper|cobra|python|boa|rattlesnake|mamba|adder|krait|taipan|copperhead|cottonmouth|moccasin|asp|anaconda|crotalus|vipera|naja)\b/i.test(
+            combinedName
+          );
+
+        const venomousSafetyRoute =
+          cat === 'reptiles' || cat === 'reptile' || suggestsSnake
+            ? '/safety/snakebite'
+            : cat === 'insects' ||
+              cat === 'insect' ||
+              cat === 'arachnid' ||
+              cat === 'arachnids'
+            ? '/safety/scorpion-spider'
+            : '/safety';
+
+        const toxicSafetyRoute =
+          cat === 'plants' || cat === 'plant'
+            ? '/safety/poisonous-plant'
+            : isFungi
+            ? '/safety/wild-mushroom'
+            : '/safety';
+
+        // Verdict banner tier
+        const verdictTier =
+          primaryConfidence >= 0.8
+            ? {
+                label: 'Likely match',
+                icon: 'check_circle',
+                boxClass: 'bg-emerald-50 border-emerald-300 text-emerald-950',
+                iconClass: 'text-emerald-700',
+              }
+            : primaryConfidence >= 0.5
+            ? {
+                label: 'Possible match',
+                icon: 'help',
+                boxClass: 'bg-amber-50 border-amber-300 text-amber-950',
+                iconClass: 'text-amber-700',
+              }
+            : {
+                label: 'Not sure',
+                icon: 'warning',
+                boxClass: 'bg-orange-50 border-orange-300 text-orange-950',
+                iconClass: 'text-orange-700',
+              };
+
+        // Uncertainty reasons & poor photo tip
+        const uncertaintyList = Array.isArray(scanResult.uncertaintyReasons)
+          ? scanResult.uncertaintyReasons.filter(Boolean)
+          : [];
+        const hasPhotoQualityIssue =
+          scanResult.photoQuality === 'poor' || scanResult.photoQuality === 'fair';
+        const showUncertaintySection =
+          (primaryConfidence < 0.8 || hasPhotoQualityIssue) &&
+          (uncertaintyList.length > 0 || hasPhotoQualityIssue);
+
+        // Look-alikes
+        const lookAlikes = Array.isArray(scanResult.lookAlikes)
+          ? scanResult.lookAlikes.filter((l) => l && (l.commonName || l.scientificName))
+          : [];
+
+        // Optional quick facts (supports string[] or object)
+        const quickFactsList = Array.isArray(scanResult.quickFactsList)
+          ? scanResult.quickFactsList.filter(Boolean)
+          : [];
+        const quickFactsEntries =
+          !Array.isArray(scanResult.quickFacts) && scanResult.quickFacts
+            ? ([
+                { label: 'Where It Lives', icon: 'forest', value: scanResult.quickFacts.habitat },
+                { label: 'What It Eats', icon: 'restaurant', value: scanResult.quickFacts.diet },
+                {
+                  label: 'How Long It Lives',
+                  icon: 'hourglass_bottom',
+                  value: scanResult.quickFacts.lifespan,
+                },
+                { label: 'How Big It Gets', icon: 'straighten', value: scanResult.quickFacts.size },
+              ].filter((entry) => Boolean(entry.value && entry.value.trim())))
+            : [];
+
+        // Second look comparison
+        const firstSci = (scanResult.scientificName || '').trim().toLowerCase();
+        const secondSci = (secondLookResult?.scientificName || '').trim().toLowerCase();
+        const looksAgree = Boolean(firstSci && secondSci && firstSci === secondSci);
+
+        // Unknown or 0% confidence screen (Requirement 2)
+        if (isUnknownOrZero) {
+          return (
+            <section className="mt-2 mx-margin bg-surface-container-low rounded-3xl p-4 sm:p-space-md shadow-xl flex flex-col gap-4 border border-outline-variant/30 animate-in fade-in slide-in-from-bottom-8">
+              <div className="p-4 rounded-2xl bg-orange-50 border border-orange-300 text-orange-950 space-y-2">
+                <div className="flex items-start gap-2.5">
+                  <span className="material-symbols-outlined text-[24px] text-orange-700 shrink-0 mt-0.5">
+                    search_off
+                  </span>
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <h2 className="font-headline-sm text-base sm:text-lg font-bold leading-snug">
+                      WildDex AI could not find an animal or plant in this photo
+                    </h2>
+                    {scanResult.hasConfidence !== false && (
+                      <p className="text-xs text-neutral-600 font-medium">
+                        AI confidence {Math.round(primaryConfidence * 100)}%
+                      </p>
+                    )}
+                    <p className="text-xs text-orange-900/90 leading-relaxed">
+                      WildDex AI can be wrong. Check before you rely on this.
+                    </p>
+                  </div>
+                </div>
+                {typeof latestScansLeft === 'number' && (
+                  <p className="text-xs text-neutral-600 font-medium pt-1 border-t border-orange-200/80">
+                    {latestScansLeft} scans left today
+                  </p>
+                )}
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-surface-container border border-outline-variant/25 space-y-2">
+                <p className="font-label-md text-xs font-bold text-on-surface">
+                  Tips for a clearer photo:
                 </p>
+                <ul className="space-y-1.5 text-xs text-on-surface-variant">
+                  <li className="flex items-start gap-2">
+                    <span className="material-symbols-outlined text-[16px] text-primary shrink-0 mt-0.5">
+                      center_focus_strong
+                    </span>
+                    <span>Keep the animal or plant centered in the frame</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <span className="material-symbols-outlined text-[16px] text-primary shrink-0 mt-0.5">
+                      wb_sunny
+                    </span>
+                    <span>Take the photo in good light</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <span className="material-symbols-outlined text-[16px] text-primary shrink-0 mt-0.5">
+                      blur_off
+                    </span>
+                    <span>Hold steady so there is no blur</span>
+                  </li>
+                  <li className="flex items-start gap-2">
+                    <span className="material-symbols-outlined text-[16px] text-primary shrink-0 mt-0.5">
+                      local_florist
+                    </span>
+                    <span>For plants, include leaves, flowers or fruit</span>
+                  </li>
+                </ul>
+              </div>
+
+              <div className="flex flex-col gap-2.5">
                 <button
-                  onClick={() => fileInputRef.current?.click()}
-                  className="mt-2.5 px-3 py-1.5 rounded-full bg-tertiary text-on-tertiary self-start font-label-sm text-xs font-semibold shadow-sm active:scale-95 transition-transform flex items-center gap-1"
+                  type="button"
+                  onClick={handleRetakePhoto}
+                  className="w-full min-h-[44px] px-4 py-2.5 rounded-full bg-primary text-on-primary font-label-md text-sm font-bold shadow-sm hover:opacity-95 active:scale-[0.98] transition-all flex items-center justify-center gap-2"
                 >
-                  <span className="material-symbols-outlined text-[14px]">photo_camera</span>
-                  <span>Try Clearer Photo</span>
+                  <span className="material-symbols-outlined text-[18px]">photo_camera</span>
+                  <span>Retake photo</span>
                 </button>
               </div>
-            </div>
-          )}
 
-          {/* NON-SPECIES BANNER */}
-          {scanResult.notASpecies && (
-            <div className="p-3.5 rounded-2xl bg-surface-container-highest text-on-surface shadow-sm flex items-start gap-3 border border-outline-variant/40">
-              <span className="material-symbols-outlined text-[24px] text-secondary shrink-0">inventory_2</span>
-              <div className="flex flex-col">
-                <span className="font-label-md text-label-md font-bold">Object Detected (Not an Animal or Plant)</span>
-                <p className="font-body-sm text-body-sm text-on-surface-variant mt-0.5">
-                  {scanResult.reasoning}
-                </p>
+              <div className="pt-2 border-t border-outline-variant/20 flex items-center justify-center">
+                <Link
+                  to="/safety"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-full text-xs font-semibold text-on-surface-variant hover:text-primary transition-colors"
+                >
+                  <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                    health_and_safety
+                  </span>
+                  <span>Safety Guide</span>
+                </Link>
               </div>
-            </div>
-          )}
+            </section>
+          );
+        }
 
-          {/* Identification Card Overview */}
-          <div className="flex items-start gap-3.5 bg-surface-container-lowest p-3.5 rounded-2xl shadow-sm border border-outline-variant/20">
-            {/* Primary Photo */}
-            <div className="w-20 h-20 rounded-xl overflow-hidden shrink-0 shadow-inner bg-surface-container flex items-center justify-center relative group">
-              {scanResult.enrichedPhotos && scanResult.enrichedPhotos.length > 0 ? (
-                <img
-                  className="w-full h-full object-cover transition-transform group-hover:scale-105"
-                  alt={scanResult.commonName}
-                  src={scanResult.enrichedPhotos[selectedPhotoIndex] || scanResult.enrichedPhotos[0]}
-                />
-              ) : capturedImage ? (
-                <img className="w-full h-full object-cover" alt={scanResult.commonName} src={capturedImage} />
-              ) : (
-                <span className="material-symbols-outlined text-[36px] text-secondary">nature</span>
-              )}
-            </div>
-
-            <div className="flex-1 min-w-0 flex flex-col">
-              <div className="flex items-center gap-1">
-                <span className="font-label-sm text-[10px] uppercase font-bold text-secondary tracking-widest capitalize">
-                  {scanResult.category}
-                </span>
-                <span className="text-outline-variant text-[10px]">•</span>
-                <span className="font-label-sm text-[10px] text-on-surface-variant truncate">
-                  Group: {scanResult.taxonomicRank}
-                </span>
-              </div>
-              <h2 className="font-headline-sm text-headline-sm text-on-surface font-bold leading-tight truncate">
-                {scanResult.commonName}
-              </h2>
-              <div className="flex items-center gap-1 mt-0.5">
-                <span className="text-[10px] uppercase font-bold text-outline">Science name:</span>
-                <p className="font-body-sm text-body-sm text-on-surface-variant italic truncate">
-                  {scanResult.scientificName}
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5 mt-2 flex-wrap">
-                <span className="px-2 py-0.5 rounded-full bg-secondary-container text-on-secondary-container font-label-sm text-[11px] font-semibold">
-                  {scanResult.taxonomicRank === 'species' ? 'Exact Match' : 'Family Group'}
-                </span>
-                {(() => {
-                  const rawFlags: any = scanResult.safetyFlags;
-                  const flagList = Array.isArray(rawFlags)
-                    ? rawFlags.map((f: any) => String(f || '').trim().toLowerCase())
-                    : [];
-                  const isVenomous = Boolean(rawFlags?.venomous || flagList.includes('venomous'));
-                  const isToxic = Boolean(rawFlags?.toxic || flagList.includes('toxic') || flagList.includes('poisonous'));
-                  const isEndangered = Boolean(rawFlags?.endangered || flagList.includes('endangered'));
-                  const isInvasive = Boolean(rawFlags?.invasive || flagList.includes('invasive'));
-                  return (
-                    <>
-                      {isVenomous && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-error-container text-on-error-container border border-error/35 font-label-sm text-[11px] font-bold">
-                          <span className="material-symbols-outlined text-[13px]" aria-hidden="true">warning</span>
-                          <span>Venomous: do not touch</span>
-                        </span>
-                      )}
-                      {isToxic && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-error-container text-on-error-container border border-error/35 font-label-sm text-[11px] font-bold">
-                          <span className="material-symbols-outlined text-[13px]" aria-hidden="true">science</span>
-                          <span>Poisonous: do not eat</span>
-                        </span>
-                      )}
-                      {isEndangered && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-label-sm text-[11px] font-semibold">
-                          <span>Endangered: protect</span>
-                          <InfoTooltip text={getConservationMeaning('EN')} />
-                        </span>
-                      )}
-                      {isInvasive && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-label-sm text-[11px] font-semibold">
-                          <span>Invasive species</span>
-                        </span>
-                      )}
-                    </>
-                  );
-                })()}
-                {scanResult.iNatObservationsCount && (
-                  <span className="px-2 py-0.5 rounded-full bg-surface-container-high text-on-surface-variant font-label-sm text-[11px] font-medium">
-                    {scanResult.iNatObservationsCount.toLocaleString()} Wild Sightings
+        return (
+          <section className="mt-2 mx-margin bg-surface-container-low rounded-3xl p-4 sm:p-space-md shadow-xl flex flex-col gap-4 relative overflow-hidden animate-in fade-in slide-in-from-bottom-8 border border-outline-variant/30">
+            {/* 1. VERDICT BANNER */}
+            <div className={`p-3.5 rounded-2xl border ${verdictTier.boxClass} space-y-1.5`}>
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`material-symbols-outlined text-[22px] shrink-0 ${verdictTier.iconClass}`}
+                    aria-hidden="true"
+                  >
+                    {verdictTier.icon}
+                  </span>
+                  <h2 className="font-headline-sm text-base sm:text-lg font-bold leading-tight">
+                    {verdictTier.label}
+                  </h2>
+                </div>
+                {typeof latestScansLeft === 'number' && (
+                  <span className="text-[11px] text-neutral-600 font-medium shrink-0">
+                    {latestScansLeft} scans left today
                   </span>
                 )}
               </div>
-            </div>
 
-            {/* Circular Match Score Ring Indicator */}
-            <div className="relative flex flex-col items-center justify-center shrink-0 w-16 h-16">
-              <svg className="w-14 h-14 -rotate-90" viewBox="0 0 36 36">
-                <path
-                  className="text-surface-container-high"
-                  d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="3.5"
-                ></path>
-                <path
-                  className={scanResult.confidence >= 0.6 ? 'text-secondary' : 'text-tertiary'}
-                  d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeDasharray={`${Math.round(scanResult.confidence * 100)}, 100`}
-                  strokeLinecap="round"
-                  strokeWidth="3.5"
-                ></path>
-              </svg>
-              <div className="absolute flex flex-col items-center leading-none">
-                <span className="font-label-sm text-[12px] font-bold text-on-surface">
-                  {(scanResult.confidence * 100).toFixed(0)}%
-                </span>
-                <span className="font-label-sm text-[8px] text-on-surface-variant">SURE</span>
-              </div>
-              <div className="absolute -bottom-1 -right-1">
-                <InfoTooltip text={getMatchScoreMeaning(scanResult.confidence)} iconSize={13} />
-              </div>
-            </div>
-          </div>
-
-          {/* REAL DATA ENRICHMENT: iNaturalist & Wikipedia Photo Gallery */}
-          {scanResult.enrichedPhotos && scanResult.enrichedPhotos.length > 0 && (
-            <div className="flex flex-col gap-2 p-3 bg-surface-container rounded-2xl border border-outline-variant/20">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-label-sm font-bold uppercase tracking-wider text-secondary flex items-center gap-1">
-                  <span className="material-symbols-outlined text-[16px]">collections</span>
-                  <span>Verified Wild Photos (iNaturalist & Wiki)</span>
-                </span>
-                <span className="text-[11px] text-on-surface-variant truncate max-w-[180px]">
-                  {scanResult.photoCredit || 'Community Attributed'}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-2 overflow-x-auto pb-1 pt-1">
-                {scanResult.enrichedPhotos.map((url, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => setSelectedPhotoIndex(idx)}
-                    className={`relative w-16 h-16 rounded-xl overflow-hidden shrink-0 border-2 transition-all ${
-                      selectedPhotoIndex === idx
-                        ? 'border-primary shadow-md scale-105'
-                        : 'border-transparent opacity-80 hover:opacity-100'
-                    }`}
-                  >
-                    <img alt={`Observation ${idx + 1}`} src={url} className="w-full h-full object-cover" />
-                  </button>
-                ))}
-              </div>
-
-              {scanResult.wikiDescription && (
-                <p className="font-body-sm text-[11px] text-on-surface-variant line-clamp-2 leading-relaxed pt-1 border-t border-outline-variant/20">
-                  {scanResult.wikiDescription}
+              {scanResult.hasConfidence !== false && (
+                <p className="text-xs text-neutral-600 font-medium">
+                  AI confidence {Math.round(primaryConfidence * 100)}%
                 </p>
               )}
+
+              <p className="text-xs opacity-90 leading-relaxed">
+                WildDex AI can be wrong. Check before you rely on this.
+              </p>
             </div>
-          )}
 
-          {/* Why We Matched This Card */}
-          <div className="p-3 rounded-2xl bg-surface-container text-on-surface text-xs leading-relaxed border border-outline-variant/20">
-            <strong className="text-primary font-semibold block mb-0.5">Why we matched this:</strong>
-            {scanResult.reasoning}
-          </div>
-
-          {/* Safety Flag & Category Guidance Links, Yellow Caution Box, and Low-Confidence Flag Warning */}
-          {(() => {
-            const rawFlags: any = scanResult.safetyFlags;
-            const flagList = Array.isArray(rawFlags)
-              ? rawFlags.map((f: any) => String(f || '').trim().toLowerCase())
-              : [];
-            const isVenomous = Boolean(rawFlags?.venomous || flagList.includes('venomous'));
-            const isToxic = Boolean(rawFlags?.toxic || flagList.includes('toxic') || flagList.includes('poisonous'));
-            const isEndangered = Boolean(rawFlags?.endangered || flagList.includes('endangered'));
-            const isInvasive = Boolean(rawFlags?.invasive || flagList.includes('invasive'));
-            const hasAnyFlag = isVenomous || isToxic || isEndangered || isInvasive;
-
-            const cat = (scanResult.category || '').trim().toLowerCase();
-            const combinedName = `${scanResult.commonName || ''} ${scanResult.scientificName || ''}`.toLowerCase();
-            const suggestsSnake = /\b(snake|viper|cobra|python|boa|rattlesnake|mamba|adder|krait|taipan|copperhead|cottonmouth|moccasin|asp|anaconda|crotalus|vipera|naja)\b/i.test(
-              combinedName
-            );
-
-            const venomousSafetyRoute =
-              cat === 'reptiles' || cat === 'reptile' || suggestsSnake
-                ? '/safety/snakebite'
-                : cat === 'insects' || cat === 'insect' || cat === 'arachnid' || cat === 'arachnids'
-                ? '/safety/scorpion-spider'
-                : '/safety';
-
-            const toxicSafetyRoute =
-              cat === 'plants' || cat === 'plant'
-                ? '/safety/poisonous-plant'
-                : cat === 'fungi' || cat === 'fungus' || cat === 'mushroom' || cat === 'mushrooms'
-                ? '/safety/wild-mushroom'
-                : '/safety';
-
-            const isFungi = cat === 'fungi' || cat === 'fungus';
-            const isPlant = cat === 'plants' || cat === 'plant';
-            const isReptile = cat === 'reptiles' || cat === 'reptile';
-
-            const yellowNoticeText = isFungi
-              ? 'Never eat a wild mushroom because of an app. Ask a local expert.'
-              : isPlant
-              ? 'Never eat a wild plant because of an app. Ask a local expert.'
-              : isReptile
-              ? 'Never touch or handle a wild reptile because of an app. Ask a local expert.'
-              : null;
-
-            return (
-              <>
-                {isLowConfidence && hasAnyFlag && (
-                  <div className="p-3.5 rounded-2xl bg-error-container/60 border border-error/40 flex items-start gap-2.5 text-on-error-container">
-                    <span className="material-symbols-outlined text-[20px] text-error shrink-0 mt-0.5" aria-hidden="true">
+            {/* 6. SAFETY WARNINGS & CHIPS */}
+            {(hasRedSafetyAlert || isFungi || isEndangered || isInvasive) && (
+              <div className="flex flex-col gap-2.5">
+                {hasRedSafetyAlert && (
+                  <div
+                    role="alert"
+                    className="p-3.5 rounded-2xl bg-error-container text-on-error-container border border-error/45 flex items-start gap-2.5"
+                  >
+                    <span
+                      className="material-symbols-outlined text-[22px] text-error shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    >
                       gpp_maybe
                     </span>
-                    <p className="font-label-md text-xs sm:text-sm font-bold leading-relaxed">
-                      WildDex AI is not sure about this match. Treat it as dangerous until an expert checks.
+                    <div className="space-y-1">
+                      <p className="font-label-md text-xs sm:text-sm font-bold leading-snug">
+                        Do not touch, eat or handle this because of an app. Ask an expert.
+                      </p>
+                      {primaryConfidence < 0.8 && (
+                        <p className="font-body-sm text-xs font-bold leading-snug">
+                          Treat this as dangerous until an expert checks.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {isFungi && (
+                  <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 flex items-start gap-2.5">
+                    <span
+                      className="material-symbols-outlined text-[20px] text-amber-700 shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    >
+                      warning
+                    </span>
+                    <p className="font-body-sm text-xs sm:text-sm font-semibold leading-snug">
+                      Never eat a wild mushroom because of an app.
                     </p>
                   </div>
                 )}
 
-                {!scanResult.notASpecies && yellowNoticeText && (
-                  <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 flex items-start gap-2.5">
-                    <span className="material-symbols-outlined text-[20px] text-amber-700 shrink-0 mt-0.5" aria-hidden="true">
-                      warning
-                    </span>
-                    <p className="font-body-sm text-xs sm:text-sm font-semibold leading-relaxed">
-                      {yellowNoticeText}
-                    </p>
+                {(isEndangered || isInvasive || isVenomous || isToxic) && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {isVenomous && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-error-container text-on-error-container border border-error/35 font-label-sm text-[11px] font-bold">
+                        <span className="material-symbols-outlined text-[13px]" aria-hidden="true">
+                          warning
+                        </span>
+                        <span>Venomous</span>
+                      </span>
+                    )}
+                    {isToxic && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-error-container text-on-error-container border border-error/35 font-label-sm text-[11px] font-bold">
+                        <span className="material-symbols-outlined text-[13px]" aria-hidden="true">
+                          science
+                        </span>
+                        <span>Toxic</span>
+                      </span>
+                    )}
+                    {isEndangered && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-label-sm text-[11px] font-semibold">
+                        <span>Endangered: protect</span>
+                        <InfoTooltip text={getConservationMeaning('EN')} />
+                      </span>
+                    )}
+                    {isInvasive && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-label-sm text-[11px] font-semibold">
+                        <span>Invasive species</span>
+                      </span>
+                    )}
                   </div>
                 )}
 
@@ -1367,300 +1816,681 @@ export const ScannerPage: React.FC = () => {
                     )}
                   </div>
                 )}
+              </div>
+            )}
 
-                {/* Safety Tips */}
-                <div className="grid grid-cols-2 gap-2">
-                  {isVenomous ? (
-                    <div className="flex items-center gap-2 p-2.5 rounded-xl bg-error-container text-on-error-container">
-                      <span className="material-symbols-outlined text-[18px]">warning</span>
-                      <div className="flex flex-col min-w-0">
-                        <span className="font-label-sm text-[11px] font-bold leading-none">Venomous: do not touch</span>
-                        <span className="font-body-sm text-[10px] opacity-90 truncate">Stay back safely</span>
-                      </div>
-                    </div>
-                  ) : isToxic ? (
-                    <div className="flex items-center gap-2 p-2.5 rounded-xl bg-error-container text-on-error-container">
-                      <span className="material-symbols-outlined text-[18px]">science</span>
-                      <div className="flex flex-col min-w-0">
-                        <span className="font-label-sm text-[11px] font-bold leading-none">Poisonous: do not eat</span>
-                        <span className="font-body-sm text-[10px] opacity-90 truncate">
-                          Do not touch or eat
-                        </span>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-2 p-2.5 rounded-xl bg-secondary-fixed text-on-secondary-fixed">
-                      <span className="material-symbols-outlined text-[18px] text-secondary">check_circle</span>
-                      <div className="flex flex-col min-w-0">
-                        <span className="font-label-sm text-[11px] font-bold leading-none">Safe from Venom</span>
-                        <span className="font-body-sm text-[10px] opacity-90 truncate">No poisonous bite or sting</span>
-                      </div>
-                    </div>
+            {/* 8. SECOND LOOK COMPARISON CARD (When triggered) */}
+            {(isSecondLookLoading || secondLookError || secondLookResult) && (
+              <div className="p-3.5 rounded-2xl bg-surface-container border border-outline-variant/30 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-label-sm text-xs font-bold uppercase tracking-wider text-primary">
+                    Second look comparison
+                  </span>
+                  {typeof latestScansLeft === 'number' && (
+                    <span className="text-[11px] text-on-surface-variant font-medium">
+                      {latestScansLeft} scans left today
+                    </span>
                   )}
+                </div>
 
-                  <div className="flex items-center gap-2 p-2.5 rounded-xl bg-surface-container-high text-on-surface">
-                    <span className="material-symbols-outlined text-[18px] text-primary">eco</span>
-                    <div className="flex flex-col min-w-0">
-                      <div className="flex items-center gap-1">
-                        <span className="font-label-sm text-[11px] font-bold leading-none">
-                          {isEndangered ? 'In Danger' : 'Not in Danger'}
+                {isSecondLookLoading ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 animate-pulse">
+                    <div className="p-3 rounded-xl bg-surface-container-low border border-outline-variant/20 space-y-1.5">
+                      <span className="text-[10px] font-bold uppercase text-on-surface-variant">
+                        First look
+                      </span>
+                      <p className="font-label-md text-sm font-bold text-on-surface truncate">
+                        {scanResult.commonName}
+                      </p>
+                      {scanResult.scientificName && (
+                        <p className="text-xs italic text-on-surface-variant truncate">
+                          {scanResult.scientificName}
+                        </p>
+                      )}
+                    </div>
+                    <div className="p-3 rounded-xl bg-surface-container-high space-y-2">
+                      <div className="h-3 w-20 rounded bg-surface-container-highest" />
+                      <div className="h-4 w-32 rounded bg-surface-container-highest" />
+                      <div className="h-3 w-24 rounded bg-surface-container-highest" />
+                    </div>
+                  </div>
+                ) : secondLookError ? (
+                  <div className="p-3 rounded-xl bg-error-container text-on-error-container space-y-2.5 border border-error/30">
+                    <p className="text-xs font-medium">{secondLookError}</p>
+                    <button
+                      type="button"
+                      disabled={cooldownSeconds > 0}
+                      onClick={handleRunSecondLook}
+                      className="w-full min-h-[44px] px-4 rounded-full bg-error text-on-error font-label-md text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-60"
+                    >
+                      <span className="material-symbols-outlined text-[16px]">refresh</span>
+                      <span>{cooldownSeconds > 0 ? `Wait ${cooldownSeconds}s` : 'Retry'}</span>
+                    </button>
+                  </div>
+                ) : secondLookResult ? (
+                  <div className="space-y-2.5">
+                    <div
+                      className={`p-2.5 rounded-xl border text-xs font-semibold flex items-center gap-2 ${
+                        looksAgree
+                          ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                          : 'bg-orange-50 border-orange-300 text-orange-950'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-[18px] shrink-0">
+                        {looksAgree ? 'check_circle' : 'compare_arrows'}
+                      </span>
+                      <span>
+                        {looksAgree
+                          ? 'Both looks agree'
+                          : 'The two looks disagree. Treat this as unknown, or ask the community.'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="p-3 rounded-xl bg-surface-container-lowest border border-outline-variant/25 space-y-1 min-w-0">
+                        <span className="text-[10px] font-bold uppercase text-on-surface-variant block">
+                          First look
                         </span>
-                        <InfoTooltip text={getConservationMeaning(isEndangered ? 'EN' : 'LC')} iconSize={12} />
+                        <p className="font-label-md text-sm font-bold text-on-surface truncate">
+                          {scanResult.commonName}
+                        </p>
+                        {scanResult.scientificName && (
+                          <p className="text-xs italic text-on-surface-variant truncate">
+                            {scanResult.scientificName}
+                          </p>
+                        )}
+                        {scanResult.hasConfidence !== false && (
+                          <p className="text-[11px] text-neutral-500">
+                            AI confidence {Math.round(primaryConfidence * 100)}%
+                          </p>
+                        )}
                       </div>
-                      <span className="font-body-sm text-[10px] text-on-surface-variant truncate">
-                        {isEndangered ? 'Needs protection' : 'Common, Not in Danger'}
-                      </span>
+
+                      <div className="p-3 rounded-xl bg-surface-container-lowest border border-primary/30 space-y-1 min-w-0">
+                        <span className="text-[10px] font-bold uppercase text-primary block">
+                          Second look
+                        </span>
+                        <p className="font-label-md text-sm font-bold text-on-surface truncate">
+                          {secondLookResult.commonName || 'Unknown'}
+                        </p>
+                        {secondLookResult.scientificName && (
+                          <p className="text-xs italic text-on-surface-variant truncate">
+                            {secondLookResult.scientificName}
+                          </p>
+                        )}
+                        {secondLookResult.hasConfidence !== false && (
+                          <p className="text-[11px] text-neutral-500">
+                            AI confidence {Math.round((secondLookResult.confidence ?? 0) * 100)}%
+                          </p>
+                        )}
+                      </div>
                     </div>
                   </div>
+                ) : null}
+              </div>
+            )}
+
+            {/* 3. WHAT COULD IT BE? (Selectable Cards with iNaturalist Autocomplete Photo) */}
+            {candidateChoices.length > 0 && (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-label-md text-sm font-bold text-on-surface">
+                    What could it be?
+                  </h3>
+                  <span className="text-[11px] text-on-surface-variant">
+                    Tap the one you think is right
+                  </span>
                 </div>
-              </>
-            );
-          })()}
 
-          {/* Fun Facts */}
-          <div className="grid grid-cols-2 gap-2.5">
-            <div className="p-3 rounded-2xl bg-surface-container flex flex-col gap-1">
-              <div className="flex items-center gap-1.5 text-on-surface-variant">
-                <span className="material-symbols-outlined text-[16px] text-primary">forest</span>
-                <span className="font-label-sm text-label-sm font-medium">Where It Lives</span>
-              </div>
-              <p className="font-label-md text-label-md text-on-surface font-semibold truncate">
-                {scanResult.quickFacts.habitat}
-              </p>
-            </div>
-            <div className="p-3 rounded-2xl bg-surface-container flex flex-col gap-1">
-              <div className="flex items-center gap-1.5 text-on-surface-variant">
-                <span className="material-symbols-outlined text-[16px] text-primary">restaurant</span>
-                <span className="font-label-sm text-label-sm font-medium">What It Eats</span>
-              </div>
-              <p className="font-label-md text-label-md text-on-surface font-semibold truncate">
-                {scanResult.quickFacts.diet}
-              </p>
-            </div>
-            <div className="p-3 rounded-2xl bg-surface-container flex flex-col gap-1">
-              <div className="flex items-center gap-1.5 text-on-surface-variant">
-                <span className="material-symbols-outlined text-[16px] text-primary">hourglass_bottom</span>
-                <span className="font-label-sm text-label-sm font-medium">How Long It Lives</span>
-              </div>
-              <p className="font-label-md text-label-md text-on-surface font-semibold truncate">
-                {scanResult.quickFacts.lifespan}
-              </p>
-            </div>
-            <div className="p-3 rounded-2xl bg-surface-container flex flex-col gap-1">
-              <div className="flex items-center gap-1.5 text-on-surface-variant">
-                <span className="material-symbols-outlined text-[16px] text-primary">straighten</span>
-                <span className="font-label-sm text-label-sm font-medium">How Big It Gets</span>
-              </div>
-              <p className="font-label-md text-label-md text-on-surface font-semibold truncate">
-                {scanResult.quickFacts.size}
-              </p>
-            </div>
-          </div>
+                <div className="flex flex-col gap-2">
+                  {candidateChoices.map((cand, idx) => {
+                    const q =
+                      cand.scientificName && cand.scientificName !== 'N/A'
+                        ? cand.scientificName
+                        : cand.commonName;
+                    const key = `${idx}:${q}`;
+                    const photoEntry = candidatePhotos[key];
+                    const photoFailed = Boolean(candidatePhotoErrors[key]);
+                    const photoUrl = !photoFailed ? photoEntry?.url : null;
+                    const isSelected = selectedCandidateIndex === idx;
 
-          {/* Other Possible Matches */}
-          {scanResult.top3AlternateMatches && scanResult.top3AlternateMatches.length > 0 && (
-            <div className="flex flex-col gap-2 pt-1">
-              <div className="flex items-center justify-between">
-                <span className="font-label-sm text-label-sm text-on-surface-variant font-bold tracking-wider uppercase">
-                  Other Possible Matches
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setSelectedCandidateIndex(idx)}
+                        aria-pressed={isSelected}
+                        className={`w-full text-left p-3 rounded-2xl border flex items-center gap-3 transition-all min-w-0 ${
+                          isSelected
+                            ? 'bg-primary-container/15 border-primary ring-2 ring-primary/25 shadow-sm'
+                            : 'bg-surface-container-lowest border-outline-variant/25 hover:bg-surface-container'
+                        }`}
+                      >
+                        <div className="w-14 h-14 rounded-xl overflow-hidden bg-surface-container shrink-0 flex items-center justify-center">
+                          {photoEntry?.loading ? (
+                            <div className="w-full h-full bg-surface-container-high animate-pulse" />
+                          ) : photoUrl ? (
+                            <img
+                              src={photoUrl}
+                              alt={cand.commonName}
+                              loading="lazy"
+                              referrerPolicy="no-referrer"
+                              onError={() =>
+                                setCandidatePhotoErrors((prev) => ({
+                                  ...prev,
+                                  [key]: true,
+                                }))
+                              }
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <span
+                              className="material-symbols-outlined text-[24px] text-secondary"
+                              aria-hidden="true"
+                            >
+                              nature
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex-1 min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-label-md text-sm font-bold text-on-surface truncate">
+                              {cand.commonName}
+                            </span>
+                          </div>
+                          {cand.scientificName && (
+                            <p className="font-body-sm text-xs text-on-surface-variant italic truncate">
+                              {cand.scientificName}
+                            </p>
+                          )}
+                          {typeof cand.confidence === 'number' && (
+                            <p className="text-[11px] text-neutral-500">
+                              AI confidence {Math.round(cand.confidence * 100)}%
+                            </p>
+                          )}
+                        </div>
+
+                        <span
+                          className={`px-2.5 py-1.5 rounded-full font-label-sm text-[11px] font-semibold shrink-0 inline-flex items-center gap-1 ${
+                            isSelected
+                              ? 'bg-primary text-on-primary'
+                              : 'bg-surface-container text-on-surface-variant border border-outline-variant/30'
+                          }`}
+                        >
+                          {isSelected && (
+                            <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                              check
+                            </span>
+                          )}
+                          <span>This is it</span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* 4. WHY WE ARE NOT SURE */}
+            {showUncertaintySection && (
+              <div className="p-3.5 rounded-2xl bg-surface-container border border-outline-variant/25 space-y-2">
+                <h3 className="font-label-md text-xs font-bold uppercase tracking-wider text-on-surface">
+                  Why we are not sure
+                </h3>
+
+                {uncertaintyList.length > 0 && (
+                  <ul className="space-y-1.5 text-xs text-on-surface-variant list-disc list-inside">
+                    {uncertaintyList.map((reason, idx) => (
+                      <li key={idx} className="leading-relaxed">
+                        {reason}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {scanResult.photoQuality === 'poor' && (
+                  <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl p-2.5 leading-relaxed">
+                    Tip: This photo looks blurry or dark. Move closer in good light and hold steady.
+                  </p>
+                )}
+
+                {scanResult.photoQuality === 'fair' && (
+                  <p className="text-xs text-on-surface-variant leading-relaxed">
+                    Tip: A closer, brighter photo can make the match clearer.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* 5. EASY TO MIX UP WITH (Collapsible Look-alikes) */}
+            {lookAlikes.length > 0 && (
+              <div className="rounded-2xl bg-surface-container border border-outline-variant/25 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setLookAlikesOpen((prev) => !prev)}
+                  aria-expanded={lookAlikesOpen}
+                  className="w-full min-h-[44px] px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-surface-container-high transition-colors"
+                >
+                  <span className="font-label-md text-xs font-bold text-on-surface">
+                    Easy to mix up with ({lookAlikes.length})
+                  </span>
+                  <span className="material-symbols-outlined text-[20px] text-on-surface-variant">
+                    {lookAlikesOpen ? 'expand_less' : 'expand_more'}
+                  </span>
+                </button>
+
+                {lookAlikesOpen && (
+                  <div className="px-3.5 pb-3.5 pt-1 space-y-2.5 border-t border-outline-variant/20">
+                    {lookAlikes.map((la, idx) => (
+                      <div
+                        key={idx}
+                        className="p-2.5 rounded-xl bg-surface-container-lowest border border-outline-variant/20 space-y-1"
+                      >
+                        <p className="font-label-md text-xs font-bold text-on-surface">
+                          {la.commonName || la.scientificName}
+                        </p>
+                        {la.scientificName && (
+                          <p className="text-[11px] italic text-on-surface-variant">
+                            {la.scientificName}
+                          </p>
+                        )}
+                        {la.howToTellApart && (
+                          <p className="text-xs text-on-surface-variant leading-relaxed pt-0.5">
+                            {la.howToTellApart}
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* OPTIONAL QUICK FACTS (hidden when missing) */}
+            {(quickFactsList.length > 0 || quickFactsEntries.length > 0) && (
+              <div className="p-3.5 rounded-2xl bg-surface-container border border-outline-variant/20 space-y-2">
+                <h3 className="font-label-md text-xs font-bold uppercase tracking-wider text-on-surface-variant">
+                  Quick facts
+                </h3>
+                {quickFactsList.length > 0 ? (
+                  <ul className="space-y-1.5 text-xs text-on-surface list-disc list-inside">
+                    {quickFactsList.map((fact, idx) => (
+                      <li key={idx} className="leading-relaxed">
+                        {fact}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {quickFactsEntries.map((item) => (
+                      <div
+                        key={item.label}
+                        className="p-2.5 rounded-xl bg-surface-container-lowest flex flex-col gap-0.5"
+                      >
+                        <div className="flex items-center gap-1.5 text-on-surface-variant">
+                          <span className="material-symbols-outlined text-[15px] text-primary">
+                            {item.icon}
+                          </span>
+                          <span className="font-label-sm text-[11px] font-medium">
+                            {item.label}
+                          </span>
+                        </div>
+                        <p className="font-label-md text-xs text-on-surface font-semibold">
+                          {item.value}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Save Error with Retry */}
+            {saveError && (
+              <div className="p-3.5 rounded-2xl bg-error-container text-on-error-container text-xs flex flex-col gap-2 border border-error/30 animate-in fade-in">
+                <div className="flex items-start gap-2.5">
+                  <span className="material-symbols-outlined text-[20px] text-error shrink-0 mt-0.5">
+                    error
+                  </span>
+                  <div className="flex-1 min-w-0">
+                    <p className="font-bold text-on-error-container">Could Not Save Item</p>
+                    <p className="opacity-90 mt-0.5 leading-relaxed break-words">{saveError}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAddToCollection}
+                  disabled={isSavingToDex}
+                  className="self-end px-4 min-h-[44px] rounded-full bg-error text-on-error font-bold text-xs shadow-sm hover:opacity-90 active:scale-95 transition-all flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <span className="material-symbols-outlined text-[16px]">refresh</span>
+                  <span>Retry</span>
+                </button>
+              </div>
+            )}
+
+            {/* 9. SELF-CHECK TICK (only shown when confidence < 0.8) */}
+            {effectiveConfidence < 0.8 && !isSavedInDex && (
+              <label className="flex items-center gap-3 p-3 rounded-2xl bg-surface-container border border-outline-variant/30 cursor-pointer min-h-[44px]">
+                <input
+                  type="checkbox"
+                  checked={userConfirmedSelf}
+                  onChange={(e) => setUserConfirmedSelf(e.target.checked)}
+                  className="w-5 h-5 accent-primary rounded cursor-pointer shrink-0"
+                />
+                <span className="font-label-md text-xs sm:text-sm font-semibold text-on-surface">
+                  I checked this myself
                 </span>
-                <span className="text-[11px] text-primary font-medium">
-                  {isLowConfidence ? 'Check these options closely' : 'Other possibilities'}
-                </span>
-              </div>
+              </label>
+            )}
 
-              <div className="flex flex-col gap-2">
-                {scanResult.top3AlternateMatches.map((alt, idx) => (
-                  <div
-                    key={idx}
-                    className="p-3 rounded-xl bg-surface-container flex flex-col gap-1 border border-outline-variant/30"
+            {/* Second Look Pre-send Confirmation Note (Requirement 8) */}
+            {secondLookConfirmOpen && !hasUsedSecondLook && (
+              <div className="p-3.5 rounded-2xl bg-surface-container-high border border-primary/35 space-y-2.5">
+                <p className="font-body-sm text-xs sm:text-sm text-on-surface font-medium leading-relaxed">
+                  This uses one of your scans for today.
+                  {typeof latestScansLeft === 'number' ? ` (${latestScansLeft} scans left today)` : ''}
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <button
+                    type="button"
+                    disabled={isSecondLookLoading || cooldownSeconds > 0}
+                    onClick={handleRunSecondLook}
+                    className="flex-1 min-h-[44px] px-4 rounded-full bg-primary text-on-primary font-label-md text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 disabled:opacity-60"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="font-label-md text-label-md font-bold text-on-surface">
-                        {alt.commonName}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full bg-surface-container-high text-on-surface-variant text-[11px] font-medium">
-                        {(alt.confidence * 100).toFixed(0)}% sure
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <span className="text-[10px] uppercase font-bold text-outline">Science name:</span>
-                      <span className="font-body-sm text-body-sm italic text-on-surface-variant">
-                        {alt.scientificName}
-                      </span>
-                    </div>
-                    <p className="font-body-sm text-[11px] text-on-surface-variant mt-0.5">
-                      <strong className="text-secondary">Difference: </strong>
-                      {alt.distinctionReason}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Visible Save Error with Retry Button (Requirement 4) */}
-          {saveError && (
-            <div className="p-3.5 rounded-2xl bg-error-container text-on-error-container text-xs flex flex-col gap-2 border border-error/30 animate-in fade-in">
-              <div className="flex items-start gap-2.5">
-                <span className="material-symbols-outlined text-[20px] text-error shrink-0 mt-0.5">error</span>
-                <div className="flex-1 min-w-0">
-                  <p className="font-bold text-on-error-container">Could Not Save Specimen</p>
-                  <p className="opacity-90 mt-0.5 leading-relaxed break-words">{saveError}</p>
+                    <span>
+                      {cooldownSeconds > 0 ? `Wait ${cooldownSeconds}s` : 'Continue'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSecondLookConfirmOpen(false)}
+                    className="flex-1 min-h-[44px] px-4 rounded-full bg-surface-container text-on-surface font-label-md text-xs sm:text-sm font-semibold"
+                  >
+                    Cancel
+                  </button>
                 </div>
               </div>
+            )}
+
+            {/* 7. ACTION BUTTONS IN EXACT ORDER (stacked, min 44px tall at 360px) */}
+            <div className="flex flex-col gap-2.5 pt-1">
+              {/* Button 1: Ask the community */}
               <button
                 type="button"
-                onClick={handleAddToCollection}
-                disabled={isSavingToDex}
-                className="self-end px-4 py-1.5 rounded-full bg-error text-on-error font-bold text-xs shadow-sm hover:opacity-90 active:scale-95 transition-all flex items-center gap-1.5 disabled:opacity-50"
+                onClick={openAskFromScan}
+                className="w-full min-h-[44px] px-4 py-2.5 rounded-full bg-secondary-container text-on-secondary-container font-label-md text-sm font-bold flex items-center justify-center gap-2 hover:opacity-95 active:scale-[0.98] transition-all"
               >
-                <span className="material-symbols-outlined text-[16px]">refresh</span>
-                <span>Retry</span>
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  help
+                </span>
+                <span>Ask the community</span>
+              </button>
+
+              {/* Button 2: Get a second look */}
+              <button
+                type="button"
+                disabled={hasUsedSecondLook || isSecondLookLoading}
+                onClick={() => {
+                  if (hasUsedSecondLook || isSecondLookLoading) return;
+                  setSecondLookConfirmOpen(true);
+                }}
+                className={`w-full min-h-[44px] px-4 py-2.5 rounded-full font-label-md text-sm font-bold flex items-center justify-center gap-2 transition-all ${
+                  hasUsedSecondLook || isSecondLookLoading
+                    ? 'bg-surface-container-high text-on-surface-variant opacity-65 cursor-not-allowed'
+                    : 'bg-surface-container-highest text-on-surface border border-outline-variant/40 hover:bg-surface-container active:scale-[0.98]'
+                }`}
+              >
+                <span
+                  className={`material-symbols-outlined text-[18px] ${
+                    isSecondLookLoading ? 'animate-spin' : ''
+                  }`}
+                  aria-hidden="true"
+                >
+                  {isSecondLookLoading ? 'progress_activity' : 'manage_search'}
+                </span>
+                <span>
+                  {isSecondLookLoading
+                    ? 'Checking second look...'
+                    : hasUsedSecondLook
+                    ? 'Second look used'
+                    : 'Get a second look'}
+                </span>
+              </button>
+
+              {/* Button 3: Add to Collection / Save as unconfirmed */}
+              <button
+                type="button"
+                disabled={isSavingToDex || isSavedInDex}
+                onClick={handleAddToCollection}
+                className={`w-full min-h-[44px] px-4 py-2.5 rounded-full font-label-md text-sm font-bold flex items-center justify-center gap-2 shadow-sm transition-all active:scale-[0.98] ${
+                  isSavedInDex
+                    ? 'bg-secondary text-on-secondary'
+                    : 'bg-primary text-on-primary hover:opacity-95'
+                } disabled:opacity-75`}
+              >
+                {isSavingToDex ? (
+                  <>
+                    <span className="material-symbols-outlined text-[18px] animate-spin">
+                      progress_activity
+                    </span>
+                    <span>Saving...</span>
+                  </>
+                ) : isSavedInDex ? (
+                  <>
+                    <span className="material-symbols-outlined text-[18px]">check</span>
+                    <span>Saved to My Collection</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="material-symbols-outlined text-[18px]">bookmark_add</span>
+                    <span>
+                      {effectiveConfidence < 0.5 && !userConfirmedSelf
+                        ? 'Save as unconfirmed'
+                        : 'Add to Collection'}
+                    </span>
+                  </>
+                )}
+              </button>
+
+              {/* Button 4: Retake photo */}
+              <button
+                type="button"
+                onClick={handleRetakePhoto}
+                className="w-full min-h-[44px] px-4 py-2.5 rounded-full bg-surface-container text-on-surface font-label-md text-sm font-semibold border border-outline-variant/30 hover:bg-surface-container-high active:scale-[0.98] transition-all flex items-center justify-center gap-2"
+              >
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  photo_camera
+                </span>
+                <span>Retake photo</span>
               </button>
             </div>
-          )}
 
-          {/* WIRED UP SCAN RESULT SHEET BUTTONS: View Details, Add to Collection, Share */}
-          <div className="flex items-center gap-2 pt-2">
-            {/* 1. View Details Button */}
-            <button
-              onClick={handleViewDetails}
-              disabled={scanResult.notASpecies}
-              className={`flex-1 h-12 rounded-full font-label-lg text-label-lg flex items-center justify-center gap-2 shadow-md transition-all active:scale-95 ${
-                scanResult.notASpecies
-                  ? 'bg-surface-container-highest text-on-surface-variant opacity-60 cursor-not-allowed'
-                  : 'bg-primary text-on-primary hover:bg-primary-container hover:text-on-primary-container'
-              }`}
-            >
-              <span>View Details</span>
-              <span className="material-symbols-outlined text-[18px]">arrow_forward</span>
-            </button>
+            {/* Optional Secondary Actions Row */}
+            <div className="pt-2 border-t border-outline-variant/20 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={handleViewDetails}
+                className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[36px] rounded-full text-xs font-semibold text-primary hover:bg-surface-container transition-colors"
+              >
+                <span>View Details</span>
+                <span className="material-symbols-outlined text-[15px]">arrow_forward</span>
+              </button>
 
-            {/* 2. Add to Collection Button */}
-            <button
-              aria-label={isSavingToDex ? 'Saving to Collection...' : isSavedInDex ? 'Saved in Collection' : 'Add to Collection'}
-              onClick={handleAddToCollection}
-              disabled={scanResult.notASpecies || isSavingToDex}
-              className={`w-12 h-12 rounded-full flex items-center justify-center active:scale-95 transition-all shadow-sm ${
-                isSavedInDex
-                  ? 'bg-secondary text-on-secondary ring-2 ring-secondary/50'
-                  : 'bg-secondary-container text-on-secondary-container hover:bg-secondary-container/80'
-              }`}
-              type="button"
-              title={isSavedInDex ? 'Saved to My Collection' : 'Add to Collection'}
-            >
-              {isSavingToDex ? (
-                <span className="material-symbols-outlined text-[20px] animate-spin">
-                  progress_activity
-                </span>
-              ) : (
-                <span
-                  className="material-symbols-outlined text-[20px]"
-                  style={{ fontVariationSettings: isSavedInDex ? "'FILL' 1" : "'FILL' 0" }}
+              {inferCareKindFromCategory(cat) !== null && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const kind = inferCareKindFromCategory(cat);
+                    if (!kind) return;
+                    if (!currentUser) {
+                      setAuthModalOpen(true);
+                      showToast('Please sign in to add to My Care');
+                      return;
+                    }
+                    setCarePrefill({
+                      kind,
+                      speciesCommon: selectedCandidate?.commonName || scanResult.commonName || '',
+                      speciesScientific:
+                        selectedCandidate?.scientificName || scanResult.scientificName || '',
+                    });
+                    setCareModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[36px] rounded-full text-xs font-semibold text-on-surface-variant hover:text-primary transition-colors"
                 >
-                  {isSavedInDex ? 'check' : 'bookmark_add'}
-                </span>
+                  <span className="material-symbols-outlined text-[15px]">favorite</span>
+                  <span>Add to My Care</span>
+                </button>
               )}
-            </button>
 
-            {/* 3. Share Button */}
-            <button
-              aria-label="Share"
-              onClick={handleShare}
-              className="w-12 h-12 rounded-full bg-surface-container text-on-surface-variant flex items-center justify-center active:scale-95 transition-transform shadow-sm hover:bg-surface-container-high hover:text-on-surface"
-              type="button"
-              title="Share"
-            >
-              <span className="material-symbols-outlined text-[20px]">share</span>
-            </button>
-          </div>
+              {isPlantOrAnimalCategory(cat) && (
+                <button
+                  type="button"
+                  onClick={handleOpenGroupSharePicker}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[36px] rounded-full text-xs font-semibold text-on-surface-variant hover:text-primary transition-colors"
+                >
+                  <span className="material-symbols-outlined text-[15px]">groups</span>
+                  <span>Share in a group</span>
+                </button>
+              )}
 
-          {!scanResult.notASpecies && inferCareKindFromCategory(scanResult.category) !== null && (
-            <button
-              type="button"
-              onClick={() => {
-                const kind = inferCareKindFromCategory(scanResult.category);
-                if (!kind) return;
-                if (!currentUser) {
-                  setAuthModalOpen(true);
-                  showToast('Please sign in to add to My Care');
-                  return;
-                }
-                setCarePrefill({
-                  kind,
-                  speciesCommon: scanResult.commonName || '',
-                  speciesScientific: scanResult.scientificName || '',
-                });
-                setCareModalOpen(true);
-              }}
-              className="w-full min-h-[44px] px-4 rounded-full bg-secondary-container/75 hover:bg-secondary-container text-on-secondary-container font-label-md text-label-md font-semibold flex items-center justify-center gap-2 transition-colors active:scale-95"
-            >
-              <span className="material-symbols-outlined text-[18px]">favorite</span>
-              <span>Add to My Care</span>
-            </button>
-          )}
+              <button
+                type="button"
+                onClick={handleShare}
+                className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[36px] rounded-full text-xs font-semibold text-on-surface-variant hover:text-primary transition-colors"
+              >
+                <span className="material-symbols-outlined text-[15px]">share</span>
+                <span>Share</span>
+              </button>
 
-          {(capturedImage || (scanResult.enrichedPhotos && scanResult.enrichedPhotos[0])) && (
-            <button
-              type="button"
-              onClick={() => {
-                if (!currentUser) {
-                  setAuthModalOpen(true);
-                  showToast('Please sign in to ask the community');
-                  return;
-                }
-                const photoSourceUrl =
-                  capturedImage || (scanResult.enrichedPhotos && scanResult.enrichedPhotos[0]) || '';
-                const category = mapScanCategoryToAskCategory(scanResult.category);
-                const rawName = (scanResult.commonName || '').trim();
-                const title =
-                  !scanResult.notASpecies &&
-                  rawName &&
-                  rawName.toLowerCase() !== 'unknown'
-                    ? `Is this a ${rawName}?`.slice(0, 120)
-                    : 'What is this?';
-                setAskPrefill({
-                  photoSourceUrl,
-                  category,
-                  title,
-                });
-                setAskModalOpen(true);
-              }}
-              className="w-full min-h-[44px] px-4 rounded-full bg-surface-container hover:bg-surface-container-high text-on-surface font-label-md text-label-md font-semibold flex items-center justify-center gap-2 transition-colors active:scale-95"
-            >
-              <span className="material-symbols-outlined text-[18px]">help</span>
-              <span>Ask the community</span>
-            </button>
-          )}
+              <Link
+                to="/safety"
+                className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[36px] rounded-full text-xs font-semibold text-on-surface-variant hover:text-primary transition-colors"
+              >
+                <span className="material-symbols-outlined text-[15px]" aria-hidden="true">
+                  health_and_safety
+                </span>
+                <span>Safety Guide</span>
+              </Link>
+            </div>
 
-          {!scanResult.notASpecies && isPlantOrAnimalCategory(scanResult.category) && (
-            <button
-              type="button"
-              onClick={handleOpenGroupSharePicker}
-              className="w-full min-h-[40px] px-4 rounded-full bg-surface-container hover:bg-surface-container-high text-on-surface font-label-md text-xs sm:text-label-md font-semibold flex items-center justify-center gap-2 transition-colors active:scale-95"
-            >
-              <span className="material-symbols-outlined text-[18px] text-primary" aria-hidden="true">
-                groups
-              </span>
-              <span>Share in a group</span>
-            </button>
-          )}
+            {/* 10. SCAN ACCURACY FEEDBACK ("Was this right?") */}
+            {feedbackVisible && (
+              <div className="pt-3 border-t border-outline-variant/25 space-y-2.5 animate-in fade-in">
+                {feedbackSubmitted ? (
+                  <div className="px-3.5 py-2.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 flex items-center gap-2 text-xs font-semibold">
+                    <span
+                      className="material-symbols-outlined text-[18px] text-emerald-700 shrink-0"
+                      aria-hidden="true"
+                    >
+                      check_circle
+                    </span>
+                    <span>Thanks, this helps us improve.</span>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-col gap-2">
+                      <p className="font-label-md text-xs font-bold text-on-surface">
+                        Was this right?
+                      </p>
+                      <div className="grid grid-cols-3 gap-2">
+                        <button
+                          type="button"
+                          disabled={feedbackSubmitting}
+                          onClick={() => {
+                            setFeedbackNoOpen(false);
+                            handleSubmitScanFeedback('correct');
+                          }}
+                          className="min-h-[44px] px-3 py-2 rounded-full bg-surface-container text-on-surface border border-outline-variant/35 font-label-md text-xs font-semibold hover:bg-surface-container-high active:scale-[0.98] transition-all disabled:opacity-60"
+                        >
+                          Yes
+                        </button>
+                        <button
+                          type="button"
+                          disabled={feedbackSubmitting}
+                          onClick={() => {
+                            setFeedbackNoOpen(true);
+                            setFeedbackError(null);
+                          }}
+                          className={`min-h-[44px] px-3 py-2 rounded-full border font-label-md text-xs font-semibold active:scale-[0.98] transition-all disabled:opacity-60 ${
+                            feedbackNoOpen
+                              ? 'bg-primary-container text-on-primary-container border-primary/50'
+                              : 'bg-surface-container text-on-surface border-outline-variant/35 hover:bg-surface-container-high'
+                          }`}
+                        >
+                          No
+                        </button>
+                        <button
+                          type="button"
+                          disabled={feedbackSubmitting}
+                          onClick={() => {
+                            setFeedbackNoOpen(false);
+                            handleSubmitScanFeedback('not_sure');
+                          }}
+                          className="min-h-[44px] px-3 py-2 rounded-full bg-surface-container text-on-surface border border-outline-variant/35 font-label-md text-xs font-semibold hover:bg-surface-container-high active:scale-[0.98] transition-all disabled:opacity-60"
+                        >
+                          Not sure
+                        </button>
+                      </div>
+                    </div>
 
-          {/* Scan Result Footer: Safety Guide Link on every scan */}
-          <div className="pt-2 border-t border-outline-variant/20 flex items-center justify-center">
-            <Link
-              to="/safety"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] rounded-full text-xs font-semibold text-on-surface-variant hover:text-primary transition-colors"
-            >
-              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
-                health_and_safety
-              </span>
-              <span>Safety Guide</span>
-            </Link>
-          </div>
-        </section>
-      )}
+                    {feedbackNoOpen && (
+                      <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                        <input
+                          type="text"
+                          maxLength={100}
+                          disabled={feedbackSubmitting}
+                          value={feedbackCorrectName}
+                          onChange={(e) => setFeedbackCorrectName(e.target.value.slice(0, 100))}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleSubmitScanFeedback('wrong', feedbackCorrectName);
+                            }
+                          }}
+                          placeholder="What was it? (optional, up to 100 characters)"
+                          aria-label="What was it? (optional, up to 100 characters)"
+                          className="flex-1 min-w-0 min-h-[44px] px-3.5 py-2 rounded-xl bg-surface text-on-surface border border-outline-variant/40 text-xs placeholder:text-on-surface-variant/70 focus:outline-none focus:border-primary disabled:opacity-60"
+                        />
+                        <button
+                          type="button"
+                          disabled={feedbackSubmitting}
+                          onClick={() => handleSubmitScanFeedback('wrong', feedbackCorrectName)}
+                          className="min-h-[44px] px-5 py-2 rounded-full bg-primary text-on-primary font-label-md text-xs font-bold shadow-sm hover:opacity-95 active:scale-[0.98] transition-all disabled:opacity-60 shrink-0"
+                        >
+                          {feedbackSubmitting ? 'Sending...' : 'Send'}
+                        </button>
+                      </div>
+                    )}
+
+                    {feedbackError && (
+                      <div className="p-3 rounded-2xl bg-error-container text-on-error-container border border-error/30 flex items-center justify-between gap-3">
+                        <p className="text-xs font-medium leading-snug">{feedbackError}</p>
+                        <button
+                          type="button"
+                          disabled={feedbackSubmitting}
+                          onClick={() => {
+                            const retryOutcome =
+                              pendingFeedback?.outcome || (feedbackNoOpen ? 'wrong' : 'correct');
+                            const retryCorrect =
+                              pendingFeedback?.correctName ??
+                              (retryOutcome === 'wrong' ? feedbackCorrectName : undefined);
+                            handleSubmitScanFeedback(retryOutcome, retryCorrect);
+                          }}
+                          className="min-h-[44px] px-4 rounded-full bg-error text-on-error font-label-md text-xs font-bold shrink-0 hover:opacity-95 active:scale-[0.98] transition-all disabled:opacity-60"
+                        >
+                          {feedbackSubmitting ? 'Retrying...' : 'Retry'}
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* SHARE MODAL DIALOG */}
       {showShareModal && scanResult && (

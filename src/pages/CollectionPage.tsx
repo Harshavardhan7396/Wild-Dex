@@ -15,6 +15,7 @@ import {
   moveSpecimenToAlbum,
   deleteFirebaseAlbum,
   ensureDefaultAlbum,
+  confirmCollectionItemId,
 } from '../services/supabaseCollectionService';
 import { CURATED_SPECIES } from '../services/speciesService';
 import { CareSubjectFormModal, CareSubjectPrefill } from '../components/care/CareSubjectFormModal';
@@ -23,8 +24,9 @@ import { CreateAlbumModal } from '../components/collection/CreateAlbumModal';
 
 export const CollectionPage: React.FC = () => {
   const { currentUser, setAuthModalOpen } = useAuth();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const initialAlbumParam = searchParams.get('album') || 'all';
+  const targetItemParam = searchParams.get('item');
   const [activeTab, setActiveTab] = useState<'grid' | 'albums' | 'badges'>('grid');
   const [toast, setToast] = useState<string | null>(null);
 
@@ -55,8 +57,49 @@ export const CollectionPage: React.FC = () => {
   const [showCreateAlbumModal, setShowCreateAlbumModal] = useState(false);
   const [albumToDelete, setAlbumToDelete] = useState<FirebaseAlbum | null>(null);
   const [actionLoading, setActionLoading] = useState(false);
+  const [confirmingItemId, setConfirmingItemId] = useState<string | null>(null);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
   const [careModalOpen, setCareModalOpen] = useState(false);
   const [carePrefill, setCarePrefill] = useState<CareSubjectPrefill | null>(null);
+
+  useEffect(() => {
+    if (!targetItemParam || specimens.length === 0) return;
+    const matched = specimens.find((s) => s.id === targetItemParam);
+    if (matched) {
+      setConfirmError(null);
+      setDetailItem(matched);
+    }
+  }, [targetItemParam, specimens]);
+
+  const handleCloseDetailItem = () => {
+    setDetailItem(null);
+    setConfirmError(null);
+    if (searchParams.get('item')) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('item');
+      setSearchParams(next, { replace: true });
+    }
+  };
+
+  const handleConfirmItemId = async (item: FirebaseCollectionItem) => {
+    if (confirmingItemId) return;
+    setConfirmingItemId(item.id);
+    setConfirmError(null);
+    try {
+      const nextStatus = await confirmCollectionItemId(item.id);
+      setSpecimens((prev) =>
+        prev.map((s) => (s.id === item.id ? { ...s, idStatus: nextStatus } : s))
+      );
+      setDetailItem((prev) =>
+        prev && prev.id === item.id ? { ...prev, idStatus: nextStatus } : prev
+      );
+      showToast('Marked as checked.');
+    } catch (err: any) {
+      setConfirmError(err?.message || 'Could not confirm this sighting. Please try again.');
+    } finally {
+      setConfirmingItemId(null);
+    }
+  };
 
   const openAddToCare = (item: FirebaseCollectionItem) => {
     const inferredKind = inferCareKindFromCategory(item.category);
@@ -548,7 +591,10 @@ export const CollectionPage: React.FC = () => {
                 >
                   {/* Photo Container */}
                   <div
-                    onClick={() => setDetailItem(item)}
+                    onClick={() => {
+                      setConfirmError(null);
+                      setDetailItem(item);
+                    }}
                     className="relative w-full aspect-square bg-surface-container cursor-pointer overflow-hidden"
                   >
                     <img
@@ -563,6 +609,12 @@ export const CollectionPage: React.FC = () => {
                           'https://lh3.googleusercontent.com/aida-public/AB6AXuDTp4wz_G-5zP2-JqUf7VbLzK1E9B12sQ3_X6t8M9nO0pQrStUvWxYz';
                       }}
                     />
+
+                    {item.idStatus === 'unsure' && (
+                      <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-label-sm text-[10px] font-bold shadow-sm">
+                        Unconfirmed
+                      </span>
+                    )}
 
                     {/* Rarity Tier Badge */}
                     <span
@@ -598,7 +650,13 @@ export const CollectionPage: React.FC = () => {
 
                   {/* Card Info & Actions */}
                   <div className="p-2.5 flex flex-col justify-between flex-1 bg-surface-container-low">
-                    <div onClick={() => setDetailItem(item)} className="cursor-pointer">
+                    <div
+                      onClick={() => {
+                        setConfirmError(null);
+                        setDetailItem(item);
+                      }}
+                      className="cursor-pointer"
+                    >
                       <h3 className="font-label-md text-label-md font-bold text-on-surface truncate">
                         {item.commonName}
                       </h3>
@@ -1034,7 +1092,7 @@ export const CollectionPage: React.FC = () => {
                 </h3>
               </div>
               <button
-                onClick={() => setDetailItem(null)}
+                onClick={handleCloseDetailItem}
                 className="w-8 h-8 rounded-full flex items-center justify-center text-on-surface-variant"
               >
                 <span className="material-symbols-outlined text-[20px]">close</span>
@@ -1048,6 +1106,11 @@ export const CollectionPage: React.FC = () => {
                 alt={detailItem.commonName}
                 className="w-full h-full object-cover"
               />
+              {detailItem.idStatus === 'unsure' && (
+                <span className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-label-sm text-xs font-bold shadow-sm">
+                  Unconfirmed
+                </span>
+              )}
               <span
                 className={`absolute top-2.5 right-2.5 px-2.5 py-0.5 rounded-full font-label-sm text-xs font-bold ${
                   detailItem.rarity === 'Legendary'
@@ -1061,15 +1124,63 @@ export const CollectionPage: React.FC = () => {
               </span>
             </div>
 
-            <div>
-              <h2 className="font-headline-md text-headline-md text-on-surface font-bold">
-                {detailItem.commonName}
-              </h2>
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-headline-md text-headline-md text-on-surface font-bold">
+                  {detailItem.commonName}
+                </h2>
+                {detailItem.idStatus === 'unsure' && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 font-label-sm text-xs font-bold">
+                    Unconfirmed
+                  </span>
+                )}
+              </div>
               <p className="font-body-sm text-sm text-on-surface-variant">
                 <span className="text-[11px] font-medium text-on-surface-variant/70 mr-1.5">Science name:</span>
                 <span className="italic">{detailItem.scientificName}</span>
               </p>
             </div>
+
+            {detailItem.idStatus === 'unsure' && (
+              <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 space-y-2">
+                <p className="text-xs text-amber-950 font-medium">
+                  This sighting is saved as unconfirmed. Have you verified what it is?
+                </p>
+                {confirmError && (
+                  <div className="p-2.5 rounded-xl bg-error-container text-on-error-container text-xs flex items-center justify-between gap-2">
+                    <span>{confirmError}</span>
+                    <button
+                      type="button"
+                      disabled={confirmingItemId === detailItem.id}
+                      onClick={() => handleConfirmItemId(detailItem)}
+                      className="px-3 py-1 rounded-full bg-error text-on-error font-bold shrink-0"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  disabled={confirmingItemId === detailItem.id}
+                  onClick={() => handleConfirmItemId(detailItem)}
+                  className="w-full min-h-[44px] px-4 py-2 rounded-full bg-primary text-on-primary font-label-md text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-60"
+                >
+                  {confirmingItemId === detailItem.id ? (
+                    <>
+                      <span className="material-symbols-outlined text-[16px] animate-spin">
+                        progress_activity
+                      </span>
+                      <span>Saving...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="material-symbols-outlined text-[18px]">check_circle</span>
+                      <span>I checked this</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
 
             {/* Metadata Grid */}
             <div className="grid grid-cols-2 gap-2 text-xs">
@@ -1127,7 +1238,7 @@ export const CollectionPage: React.FC = () => {
               )}
               <Link
                 to={`/species/${detailItem.speciesId}`}
-                onClick={() => setDetailItem(null)}
+                onClick={handleCloseDetailItem}
                 className="flex-1 min-w-[140px] py-2.5 px-3 rounded-full bg-primary text-on-primary font-label-md font-bold text-center shadow-md"
               >
                 Encyclopedia Dossier

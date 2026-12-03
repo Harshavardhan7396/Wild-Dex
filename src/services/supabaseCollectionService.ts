@@ -2,6 +2,8 @@ import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { EnrichedSpecimenScanResult } from './scannerService';
 import { CURATED_SPECIES } from './speciesService';
 
+export type CollectionIdStatus = 'ai_guess' | 'unsure' | 'user_confirmed';
+
 export interface CollectionItem {
   id: string;
   userId: string; // alias of owner_id
@@ -11,6 +13,7 @@ export interface CollectionItem {
   scientificName: string; // mapped from scientific_name
   category: string;
   confidence: number;
+  idStatus?: CollectionIdStatus | string | null;
   photoUrl: string; // generated signed URL or fallback
   photoPath: string; // mapped from photo_path ({userId}/{filename})
   storagePath: string; // alias for photoPath for backward compatibility
@@ -225,6 +228,7 @@ export async function addSpecimenToSupabase(params: {
   albumId?: string;
   notes?: string;
   includeLocation?: boolean;
+  idStatus?: CollectionIdStatus;
 }): Promise<CollectionItem> {
   const {
     userId,
@@ -232,6 +236,7 @@ export async function addSpecimenToSupabase(params: {
     photoDataUrl,
     albumId = 'default',
     includeLocation = false,
+    idStatus,
   } = params;
 
   if (!isSupabaseConfigured) {
@@ -322,6 +327,10 @@ export async function addSpecimenToSupabase(params: {
   const rarity = deriveRarityTier(scanResult.conservationStatusCode);
   const validAlbumId = albumId && albumId !== 'default' && albumId !== 'all' ? albumId : null;
 
+  const resolvedIdStatus: CollectionIdStatus =
+    idStatus ||
+    ((scanResult.confidence ?? 0) >= 0.8 ? 'ai_guess' : 'unsure');
+
   const dbRow = {
     id: itemId,
     owner_id: authUserId,
@@ -329,11 +338,12 @@ export async function addSpecimenToSupabase(params: {
     species_name: scanResult.commonName,
     scientific_name: scanResult.scientificName,
     category: scanResult.category || 'other',
-    confidence: scanResult.confidence || 0.95,
+    confidence: scanResult.confidence ?? 0.95,
     rarity: rarity,
     photo_path: photoPath,
     lat,
     lng,
+    id_status: resolvedIdStatus,
     created_at: new Date().toISOString(),
   };
 
@@ -360,6 +370,7 @@ export async function addSpecimenToSupabase(params: {
     scientificName: scanResult.scientificName,
     category: scanResult.category,
     confidence: scanResult.confidence,
+    idStatus: resolvedIdStatus,
     photoUrl: signedUrl,
     photoPath,
     storagePath: photoPath,
@@ -458,11 +469,12 @@ export async function getSupabaseUserCollection(userId?: string): Promise<Collec
           id: row.id,
           userId: row.owner_id,
           ownerId: row.owner_id,
-          speciesId: row.scientific_name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+          speciesId: (row.scientific_name || row.species_name || 'species').toLowerCase().replace(/[^a-z0-9]+/g, '-'),
           commonName: row.species_name,
           scientificName: row.scientific_name,
           category: row.category,
           confidence: row.confidence,
+          idStatus: row.id_status ?? null,
           photoUrl: photoUrl,
           photoPath: row.photo_path,
           storagePath: row.photo_path,
@@ -611,6 +623,46 @@ export async function moveSpecimenToAlbum(
   } catch (err) {
     console.error('Error moving specimen to album:', err);
     throw err;
+  }
+}
+
+/**
+ * Mark an unconfirmed collection item as user_confirmed ("I checked this")
+ */
+export async function confirmCollectionItemId(
+  itemId: string
+): Promise<CollectionIdStatus> {
+  if (!isSupabaseConfigured) {
+    throw new Error('Database is not configured.');
+  }
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser();
+  if (authError || !user?.id) {
+    throw new Error('Please sign in to confirm this item.');
+  }
+
+  try {
+    const { error } = await supabase
+      .from('collection_items')
+      .update({ id_status: 'user_confirmed' })
+      .eq('id', itemId)
+      .eq('owner_id', user.id);
+
+    if (error) {
+      console.error('Failed to confirm collection item id_status:', error);
+      throw new Error(error.message || 'Could not update confirmation status.');
+    }
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('wilddex:collection_updated'));
+    }
+
+    return 'user_confirmed';
+  } catch (err: any) {
+    console.error('Error confirming collection item:', err);
+    throw new Error(err?.message || 'Could not update confirmation status.');
   }
 }
 

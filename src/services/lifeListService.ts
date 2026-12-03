@@ -33,6 +33,7 @@ export interface LifeListEntry {
   sightings: number;
   favorite: boolean;
   notes: string;
+  idStatus: string | null;
 }
 
 export interface SightingRecord {
@@ -52,6 +53,7 @@ export interface SightingRecord {
   seenOn: string | null;
   notes: string;
   favorite: boolean;
+  idStatus: string | null;
   effectiveDate: string;
 }
 
@@ -81,7 +83,7 @@ export interface InatTaxonSuggestion {
 }
 
 const COLLECTION_ITEM_COLUMNS =
-  'id, owner_id, album_id, species_name, scientific_name, category, confidence, rarity, photo_path, lat, lng, created_at, notes, seen_on, favorite';
+  'id, owner_id, album_id, species_name, scientific_name, category, confidence, rarity, photo_path, lat, lng, created_at, notes, seen_on, favorite, id_status';
 
 function ensureConfigured(): void {
   if (!isSupabaseConfigured) {
@@ -359,6 +361,7 @@ function mapRawLifeListRow(
   );
 
   const notes = String(row.notes ?? row.latest_notes ?? '').trim();
+  const idStatus = row.id_status ? String(row.id_status).trim() : null;
 
   return {
     itemId,
@@ -374,6 +377,7 @@ function mapRawLifeListRow(
     sightings,
     favorite,
     notes,
+    idStatus,
   };
 }
 
@@ -430,7 +434,7 @@ export async function fetchLifeListPage(params: {
   limit?: number;
   offset: number;
 }): Promise<{ entries: LifeListEntry[]; hasMore: boolean }> {
-  await ensureAuthenticatedUserId();
+  const userId = await ensureAuthenticatedUserId();
 
   const limit = params.limit ?? LIFE_LIST_PAGE_SIZE;
   const trimmedSearch = params.search.trim();
@@ -459,7 +463,48 @@ export async function fetchLifeListPage(params: {
       .filter(Boolean);
 
     const signedUrlMap = await resolveScanPhotoUrls(photoPaths);
-    const entries = rows.map((row) => mapRawLifeListRow(row, signedUrlMap));
+    let entries = rows.map((row) => mapRawLifeListRow(row, signedUrlMap));
+
+    if (entries.some((e) => e.idStatus === null)) {
+      try {
+        const { data: statusRows, error: statusErr } = await supabase
+          .from('collection_items')
+          .select('id, species_name, id_status')
+          .eq('owner_id', userId);
+
+        if (!statusErr && Array.isArray(statusRows)) {
+          const statusById = new Map<string, string | null>();
+          const statusesBySpecies = new Map<string, string[]>();
+
+          for (const sr of statusRows as Record<string, unknown>[]) {
+            const idStr = String(sr.id ?? '').trim();
+            const st = sr.id_status ? String(sr.id_status).trim() : null;
+            if (idStr) statusById.set(idStr, st);
+            const spLower = String(sr.species_name ?? '').trim().toLowerCase();
+            if (spLower && st) {
+              const arr = statusesBySpecies.get(spLower) || [];
+              arr.push(st);
+              statusesBySpecies.set(spLower, arr);
+            }
+          }
+
+          entries = entries.map((entry) => {
+            if (entry.idStatus !== null) return entry;
+            if (entry.itemId && statusById.has(entry.itemId)) {
+              return { ...entry, idStatus: statusById.get(entry.itemId) ?? null };
+            }
+            const spStatuses = statusesBySpecies.get(entry.speciesName.trim().toLowerCase()) || [];
+            if (spStatuses.length > 0) {
+              const allUnsure = spStatuses.every((s) => s === 'unsure');
+              return { ...entry, idStatus: allUnsure ? 'unsure' : spStatuses[0] };
+            }
+            return entry;
+          });
+        }
+      } catch {
+        // Non-fatal if id_status hydration fails
+      }
+    }
 
     return {
       entries,
@@ -591,6 +636,7 @@ function mapCollectionItemToSighting(
     seenOn: seenOnRaw ? seenOnRaw.slice(0, 10) : null,
     notes: String(row.notes ?? '').trim(),
     favorite: Boolean(row.favorite),
+    idStatus: row.id_status ? String(row.id_status).trim() : null,
     effectiveDate,
   };
 }
@@ -756,6 +802,38 @@ export async function updateSighting(params: {
     return mapCollectionItemToSighting(row, signedUrlMap);
   } catch (err: any) {
     throw new Error(err?.message || 'Could not save sighting changes.');
+  }
+}
+
+export async function confirmSightingId(sightingId: string): Promise<SightingRecord> {
+  const userId = await ensureAuthenticatedUserId();
+
+  try {
+    const { data, error } = await supabase
+      .from('collection_items')
+      .update({ id_status: 'user_confirmed' })
+      .eq('id', sightingId)
+      .eq('owner_id', userId)
+      .select(COLLECTION_ITEM_COLUMNS)
+      .single();
+
+    if (error || !data) {
+      throw new Error(error?.message || 'Could not confirm this sighting.');
+    }
+
+    const row = data as Record<string, unknown>;
+    const photoPath = String(row.photo_path ?? '').trim();
+    const signedUrlMap = photoPath
+      ? await resolveScanPhotoUrls([photoPath])
+      : new Map<string, string>();
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('wilddex:collection_updated'));
+    }
+
+    return mapCollectionItemToSighting(row, signedUrlMap);
+  } catch (err: any) {
+    throw new Error(err?.message || 'Could not confirm this sighting.');
   }
 }
 

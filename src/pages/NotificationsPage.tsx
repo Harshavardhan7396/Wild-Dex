@@ -5,7 +5,7 @@ import { AuthPromptCard } from '../components/auth/AuthPromptCard';
 import { Avatar } from '../components/common/Avatar';
 import { FollowRequestsListView } from '../components/notifications/FollowRequestsListView';
 import { formatRelativeTime } from '../services/communityService';
-import { followUser } from '../services/publicProfileService';
+import { emitFollowersRefresh, followUser } from '../services/publicProfileService';
 import {
   AppNotification,
   FollowRequestItem,
@@ -170,6 +170,9 @@ export const NotificationsPage: React.FC = () => {
       await respondFollowRequest(requesterId, accept);
       showToast(accept ? `${username} is now following you` : 'Request deleted');
       emitNotificationsRefresh();
+      if (accept) {
+        emitFollowersRefresh(currentUser?.id);
+      }
     } catch (err: any) {
       // Roll back on error
       setFollowRequests(prevRequests);

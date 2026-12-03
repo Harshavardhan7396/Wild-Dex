@@ -7,6 +7,7 @@ import {
   LifeListEntry,
   SightingRecord,
   SpeciesDetailData,
+  confirmSightingId,
   deleteSighting,
   fetchSpeciesDetailAndSightings,
   formatLifeListDate,
@@ -32,6 +33,11 @@ export const LifeListDetailPage: React.FC = () => {
   const [favoriteBusyId, setFavoriteBusyId] = useState<string | null>(null);
   const [favoriteRetryTarget, setFavoriteRetryTarget] = useState<SightingRecord | null>(null);
   const [favoriteError, setFavoriteError] = useState<string | null>(null);
+
+  // Confirm unconfirmed ID ("I checked this") state
+  const [confirmBusyId, setConfirmBusyId] = useState<string | null>(null);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [confirmRetryTarget, setConfirmRetryTarget] = useState<SightingRecord | null>(null);
 
   // Edit sighting modal state
   const [editingSighting, setEditingSighting] = useState<SightingRecord | null>(null);
@@ -185,6 +191,33 @@ export const LifeListDetailPage: React.FC = () => {
       setFavoriteError(err?.message || 'Could not update favorite. Please try again.');
     } finally {
       setFavoriteBusyId(null);
+    }
+  };
+
+  const handleConfirmSightingId = async (sighting: SightingRecord) => {
+    if (confirmBusyId) return;
+    setConfirmBusyId(sighting.id);
+    setConfirmError(null);
+    setConfirmRetryTarget(null);
+
+    try {
+      const updated = await confirmSightingId(sighting.id);
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              sightings: prev.sightings.map((s) =>
+                s.id === updated.id ? { ...s, idStatus: updated.idStatus } : s
+              ),
+            }
+          : prev
+      );
+      setToast('Marked as checked.');
+    } catch (err: any) {
+      setConfirmRetryTarget(sighting);
+      setConfirmError(err?.message || 'Could not confirm this sighting. Please try again.');
+    } finally {
+      setConfirmBusyId(null);
     }
   };
 
@@ -361,13 +394,20 @@ export const LifeListDetailPage: React.FC = () => {
                   )}
                 </div>
 
-                <span
-                  className={`px-3 py-1 rounded-full text-xs font-semibold shrink-0 ${
-                    formatRaritySimple(detail.rarity).badgeClass
-                  }`}
-                >
-                  {formatRaritySimple(detail.rarity).label}
-                </span>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {detail.sightings.every((s) => s.idStatus === 'unsure') && (
+                    <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold">
+                      Unconfirmed
+                    </span>
+                  )}
+                  <span
+                    className={`px-3 py-1 rounded-full text-xs font-semibold shrink-0 ${
+                      formatRaritySimple(detail.rarity).badgeClass
+                    }`}
+                  >
+                    {formatRaritySimple(detail.rarity).label}
+                  </span>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-2 border-t border-outline-variant/20">
@@ -409,6 +449,24 @@ export const LifeListDetailPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleQuickToggleFavorite(favoriteRetryTarget)}
+                  className="px-3.5 py-2 min-h-[38px] rounded-full bg-error text-on-error font-label-md text-xs font-semibold shrink-0"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Confirm ID error banner */}
+          {confirmError && (
+            <div className="p-3.5 rounded-2xl bg-error-container/25 border border-error/30 flex items-center justify-between gap-3">
+              <p className="font-body-sm text-xs sm:text-sm text-on-surface font-medium">
+                {confirmError}
+              </p>
+              {confirmRetryTarget && (
+                <button
+                  type="button"
+                  onClick={() => handleConfirmSightingId(confirmRetryTarget)}
                   className="px-3.5 py-2 min-h-[38px] rounded-full bg-error text-on-error font-label-md text-xs font-semibold shrink-0"
                 >
                   Retry
@@ -473,9 +531,16 @@ export const LifeListDetailPage: React.FC = () => {
                       {/* Date, Notes & Favorite */}
                       <div className="flex-1 min-w-0 space-y-1">
                         <div className="flex items-center justify-between gap-2">
-                          <p className="font-label-md text-sm text-on-surface font-bold tabular-nums">
-                            {formatLifeListDate(sighting.effectiveDate)}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <p className="font-label-md text-sm text-on-surface font-bold tabular-nums">
+                              {formatLifeListDate(sighting.effectiveDate)}
+                            </p>
+                            {sighting.idStatus === 'unsure' && (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
+                                Unconfirmed
+                              </span>
+                            )}
+                          </div>
 
                           <button
                             type="button"
@@ -516,8 +581,33 @@ export const LifeListDetailPage: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* Edit & Delete Actions */}
-                    <div className="pt-2 border-t border-outline-variant/20 flex items-center gap-2">
+                    {/* Confirm, Edit & Delete Actions */}
+                    <div className="pt-2 border-t border-outline-variant/20 flex flex-wrap items-center gap-2">
+                      {sighting.idStatus === 'unsure' && (
+                        <button
+                          type="button"
+                          disabled={confirmBusyId === sighting.id}
+                          onClick={() => handleConfirmSightingId(sighting)}
+                          className="w-full sm:w-auto sm:flex-1 min-h-[40px] px-3 rounded-full bg-primary text-on-primary font-label-md text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-sm hover:opacity-95 disabled:opacity-60 transition-opacity"
+                        >
+                          {confirmBusyId === sighting.id ? (
+                            <>
+                              <span className="material-symbols-outlined text-[16px] animate-spin" aria-hidden="true">
+                                progress_activity
+                              </span>
+                              <span>Saving...</span>
+                            </>
+                          ) : (
+                            <>
+                              <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                                check_circle
+                              </span>
+                              <span>I checked this</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => openEditModal(sighting)}

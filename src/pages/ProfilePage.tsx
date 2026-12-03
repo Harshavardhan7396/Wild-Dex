@@ -7,6 +7,7 @@ import {
   getFirebaseUserCollection,
 } from '../services/supabaseCollectionService';
 import {
+  FOLLOWERS_REFRESH_EVENT,
   FollowListKind,
   PUBLIC_SITE_URL,
   ProfileHighlightAlbum,
@@ -15,6 +16,8 @@ import {
   fetchProfileHighlightAlbums,
   fetchUserFollowCounts,
 } from '../services/publicProfileService';
+import { NOTIFICATIONS_REFRESH_EVENT } from '../services/notificationsService';
+import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import {
   FollowListSheet,
   FollowCountsDelta,
@@ -253,6 +256,82 @@ export const ProfilePage: React.FC = () => {
       setFollowingCount((c) => Math.max(0, c + delta.followingDelta!));
     }
   };
+
+  const handleListCountSynced = useCallback((kind: FollowListKind, count: number) => {
+    if (kind === 'followers') {
+      setFollowersCount(count);
+    } else {
+      setFollowingCount(count);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    const uid = currentUser.id;
+
+    const refreshCounts = () => {
+      fetchUserFollowCounts(uid)
+        .then((counts) => {
+          setFollowersCount(counts.followersCount);
+          setFollowingCount(counts.followingCount);
+        })
+        .catch(() => {});
+    };
+
+    const handleFollowersEvent = (evt: Event) => {
+      const customEvt = evt as CustomEvent<{ userId?: string } | undefined>;
+      if (!customEvt?.detail?.userId || customEvt.detail.userId === uid) {
+        refreshCounts();
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshCounts();
+      }
+    };
+
+    window.addEventListener(FOLLOWERS_REFRESH_EVENT, handleFollowersEvent);
+    window.addEventListener(NOTIFICATIONS_REFRESH_EVENT, refreshCounts);
+    window.addEventListener('focus', refreshCounts);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    let channel: ReturnType<typeof supabase.channel> | null = null;
+    if (isSupabaseConfigured) {
+      channel = supabase
+        .channel(`profile-follow-counts-${uid}`)
+        .on(
+          'postgres_changes',
+          {
+            event: 'INSERT',
+            schema: 'public',
+            table: 'notifications',
+            filter: `user_id=eq.${uid}`,
+          },
+          refreshCounts
+        )
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'user_follows',
+          },
+          refreshCounts
+        )
+        .subscribe();
+    }
+
+    return () => {
+      window.removeEventListener(FOLLOWERS_REFRESH_EVENT, handleFollowersEvent);
+      window.removeEventListener(NOTIFICATIONS_REFRESH_EVENT, refreshCounts);
+      window.removeEventListener('focus', refreshCounts);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (channel) {
+        supabase.removeChannel(channel);
+      }
+    };
+  }, [currentUser?.id]);
 
   const effectiveUsername =
     userProfile?.username ||
@@ -530,14 +609,21 @@ export const ProfilePage: React.FC = () => {
                   {userSpecimens.slice(0, 12).map((item) => (
                     <Link
                       key={item.id}
-                      to="/collection"
+                      to={`/collection?item=${encodeURIComponent(item.id)}`}
                       className="rounded-2xl bg-surface-container-low overflow-hidden border border-outline-variant/25 shadow-sm hover:opacity-95 transition-opacity"
                     >
-                      <img
-                        src={item.photoUrl}
-                        alt={item.commonName}
-                        className="w-full aspect-square object-cover"
-                      />
+                      <div className="relative w-full aspect-square bg-surface-container">
+                        <img
+                          src={item.photoUrl}
+                          alt={item.commonName}
+                          className="w-full h-full object-cover"
+                        />
+                        {item.idStatus === 'unsure' && (
+                          <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold shadow-sm">
+                            Unconfirmed
+                          </span>
+                        )}
+                      </div>
                       <div className="p-2">
                         <p className="font-label-md font-bold text-xs truncate text-on-surface">
                           {item.commonName}
@@ -811,6 +897,7 @@ export const ProfilePage: React.FC = () => {
             followingCount={followingCount}
             onClose={() => setFollowSheetOpen(false)}
             onCountsDelta={handleCountsDelta}
+            onListCountSynced={handleListCountSynced}
           />
 
           {/* Edit Profile Modal */}

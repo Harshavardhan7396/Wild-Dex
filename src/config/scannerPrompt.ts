@@ -67,6 +67,8 @@ Return structured JSON conforming to the schema.
 /**
  * TypeScript interface for structured scanner response
  */
+export type ScanPhotoQuality = 'good' | 'fair' | 'poor';
+
 export interface ScanSafetyFlags {
   venomous: boolean;
   toxic: boolean;
@@ -78,15 +80,21 @@ export interface ScanSafetyFlags {
 export interface AlternateMatch {
   commonName: string;
   scientificName: string;
-  confidence: number;
-  distinctionReason: string;
+  confidence?: number;
+  distinctionReason?: string;
+}
+
+export interface ScanLookAlike {
+  commonName: string;
+  scientificName: string;
+  howToTellApart: string;
 }
 
 export interface QuickFacts {
-  habitat: string;
-  diet: string;
-  lifespan: string;
-  size: string;
+  habitat?: string;
+  diet?: string;
+  lifespan?: string;
+  size?: string;
 }
 
 export interface SpecimenScanResult {
@@ -94,12 +102,22 @@ export interface SpecimenScanResult {
   scientificName: string;
   category: 'mammals' | 'birds' | 'reptiles' | 'amphibians' | 'insects' | 'marine' | 'plants' | 'fungi' | 'other';
   confidence: number;
-  notASpecies: boolean;
-  taxonomicRank: 'species' | 'subspecies' | 'genus' | 'family' | 'order' | 'unknown';
-  reasoning: string;
+  hasConfidence?: boolean;
+  photoQuality?: ScanPhotoQuality;
+  needsExpert?: boolean;
+  notASpecies?: boolean;
+  taxonomicRank?: 'species' | 'subspecies' | 'genus' | 'family' | 'order' | 'unknown';
+  reasoning?: string;
   safetyFlags: ScanSafetyFlags;
+  safetyFlagList?: string[];
+  alternateMatches?: AlternateMatch[];
   top3AlternateMatches: AlternateMatch[];
+  lookAlikes?: ScanLookAlike[];
+  uncertaintyReasons?: string[];
   quickFacts: QuickFacts;
+  quickFactsList?: string[];
+  scansLeft?: number;
+  secondLook?: boolean;
 }
 
 /**
