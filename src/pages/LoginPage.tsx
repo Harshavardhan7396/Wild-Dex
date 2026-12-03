@@ -7,25 +7,23 @@ export const HERO_VIDEO_URL =
 export const HERO_POSTER_URL =
   'https://dvyorxmdfovgixcuvebe.supabase.co/storage/v1/object/public/site-media/hero.jpg';
 
-function shouldUsePosterOnlyFromEnv(): boolean {
-  if (typeof window === 'undefined') return true;
+type HeroSkipReason = 'reduced-motion' | 'save-data';
+
+function getHeroSkipReason(): HeroSkipReason | null {
+  if (typeof window === 'undefined') return null;
   try {
     if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      return true;
+      return 'reduced-motion';
     }
   } catch {}
   try {
     const nav = navigator as any;
     const conn = nav?.connection || nav?.mozConnection || nav?.webkitConnection;
-    if (conn) {
-      if (conn.saveData === true) return true;
-      const eff = String(conn.effectiveType || '').toLowerCase();
-      if (eff === '2g' || eff === '3g' || eff === 'slow-2g') {
-        return true;
-      }
+    if (conn?.saveData === true) {
+      return 'save-data';
     }
   } catch {}
-  return false;
+  return null;
 }
 
 export const LoginPage: React.FC = () => {
@@ -33,19 +31,28 @@ export const LoginPage: React.FC = () => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const userPausedRef = useRef(false);
 
-  const [envPosterOnly, setEnvPosterOnly] = useState<boolean>(() =>
-    shouldUsePosterOnlyFromEnv()
+  const [envSkipReason, setEnvSkipReason] = useState<HeroSkipReason | null>(() =>
+    getHeroSkipReason()
   );
   const [videoFailed, setVideoFailed] = useState(false);
   const [posterFailed, setPosterFailed] = useState(false);
   const [isVideoPaused, setIsVideoPaused] = useState(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
 
-  const posterOnly = envPosterOnly || videoFailed;
+  const posterOnly = envSkipReason !== null || videoFailed;
+
+  useEffect(() => {
+    if (envSkipReason === 'reduced-motion') {
+      console.warn('hero video skipped: reduced-motion', { errorCode: null });
+    } else if (envSkipReason === 'save-data') {
+      console.warn('hero video skipped: save-data', { errorCode: null });
+    }
+  }, [envSkipReason]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const updateEnv = () => {
-      setEnvPosterOnly(shouldUsePosterOnlyFromEnv());
+      setEnvSkipReason(getHeroSkipReason());
     };
 
     let mediaQuery: MediaQueryList | null = null;
@@ -86,32 +93,85 @@ export const LoginPage: React.FC = () => {
 
   useEffect(() => {
     if (posterOnly) return;
+    const video = videoRef.current;
+    if (!video) return;
+
+    // Ensure muted and playsInline are set as DOM properties as well as attributes
+    video.muted = true;
+    video.defaultMuted = true;
+    video.playsInline = true;
+    video.setAttribute('muted', '');
+    video.setAttribute('playsinline', '');
+
+    let cancelled = false;
+
+    const tryPlay = () => {
+      if (cancelled || document.hidden || document.visibilityState === 'hidden' || userPausedRef.current) {
+        return;
+      }
+      const playPromise = video.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise
+          .then(() => {
+            if (!cancelled) {
+              setAutoplayBlocked(false);
+              setIsVideoPaused(false);
+            }
+          })
+          .catch(() => {
+            if (!cancelled) {
+              const errCode = video.error?.code ?? null;
+              console.warn('hero video skipped: autoplay blocked', { errorCode: errCode });
+              setAutoplayBlocked(true);
+              setIsVideoPaused(true);
+            }
+          });
+      }
+    };
+
+    tryPlay();
 
     const handleVisibilityChange = () => {
-      const video = videoRef.current;
-      if (!video) return;
       if (document.hidden || document.visibilityState === 'hidden') {
         video.pause();
       } else if (!userPausedRef.current) {
-        video.play().catch(() => {});
+        tryPlay();
       }
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
+      cancelled = true;
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [posterOnly]);
+
+  const handlePlayHeroVideo = () => {
+    const video = videoRef.current;
+    if (!video || posterOnly) return;
+    video.muted = true;
+    video.defaultMuted = true;
+    video.playsInline = true;
+    userPausedRef.current = false;
+    video
+      .play()
+      .then(() => {
+        setAutoplayBlocked(false);
+        setIsVideoPaused(false);
+      })
+      .catch(() => {
+        const errCode = video.error?.code ?? null;
+        console.warn('hero video skipped: autoplay blocked', { errorCode: errCode });
+        setAutoplayBlocked(true);
+        setIsVideoPaused(true);
+      });
+  };
 
   const handleToggleHeroVideo = () => {
     const video = videoRef.current;
     if (!video || posterOnly) return;
     if (video.paused) {
-      userPausedRef.current = false;
-      setIsVideoPaused(false);
-      video.play().catch(() => {
-        setIsVideoPaused(true);
-      });
+      handlePlayHeroVideo();
     } else {
       userPausedRef.current = true;
       video.pause();
@@ -246,8 +306,16 @@ export const LoginPage: React.FC = () => {
             playsInline
             preload="metadata"
             aria-hidden="true"
-            onError={() => setVideoFailed(true)}
-            onPlay={() => setIsVideoPaused(false)}
+            onError={(e) => {
+              const errCode =
+                e.currentTarget.error?.code ?? videoRef.current?.error?.code ?? null;
+              console.warn('hero video skipped: load error', { errorCode: errCode });
+              setVideoFailed(true);
+            }}
+            onPlay={() => {
+              setAutoplayBlocked(false);
+              setIsVideoPaused(false);
+            }}
             onPause={() => setIsVideoPaused(true)}
             style={{ objectFit: 'cover' }}
             className="w-full h-full object-cover"
@@ -291,12 +359,26 @@ export const LoginPage: React.FC = () => {
               migrations, and safeguarding biodiversity.
             </p>
           </div>
+
+          {autoplayBlocked && !posterOnly && (
+            <button
+              type="button"
+              onClick={handlePlayHeroVideo}
+              aria-label="Play background video"
+              className="absolute inset-0 m-auto z-20 w-16 h-16 rounded-full bg-[#081c15]/80 hover:bg-[#081c15] text-white border border-white/30 shadow-xl backdrop-blur-md flex flex-col items-center justify-center transition-transform active:scale-95 cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-[24px] leading-none" aria-hidden="true">
+                play_arrow
+              </span>
+              <span className="text-[10px] font-bold tracking-wide leading-none mt-0.5">Play</span>
+            </button>
+          )}
         </div>
 
         {/* RIGHT COLUMN (Mobile Hero Strip + Auth Card: 5 cols) */}
         <div className="lg:col-span-5 flex flex-col">
           {/* Mobile-Only Transparent Hero Banner (shows background video + readable white text at 360px+) */}
-          <div className="lg:hidden px-5 pt-5 pb-4 text-white flex flex-col justify-between gap-3 bg-[#081c15]/25">
+          <div className="relative lg:hidden px-5 pt-5 pb-4 text-white flex flex-col justify-between gap-3 bg-[#081c15]/25">
             <div className="flex items-center justify-between gap-2">
               <div className="inline-flex items-center gap-2">
                 <div className="w-8 h-8 rounded-full overflow-hidden bg-[#1b4332] flex items-center justify-center shadow-sm ring-1 ring-white/25 p-0.5">
@@ -310,9 +392,24 @@ export const LoginPage: React.FC = () => {
                 1.2M+ Species
               </span>
             </div>
-            <p className="text-xs text-[#eefaf0]/90 leading-snug max-w-xs">
-              Every creature has a story. Document wildlife and build your field collection.
-            </p>
+            <div className="flex items-end justify-between gap-3">
+              <p className="text-xs text-[#eefaf0]/90 leading-snug max-w-xs">
+                Every creature has a story. Document wildlife and build your field collection.
+              </p>
+              {autoplayBlocked && !posterOnly && (
+                <button
+                  type="button"
+                  onClick={handlePlayHeroVideo}
+                  aria-label="Play background video"
+                  className="shrink-0 w-12 h-12 rounded-full bg-[#081c15]/80 hover:bg-[#081c15] text-white border border-white/30 shadow-lg backdrop-blur-md flex flex-col items-center justify-center transition-transform active:scale-95 cursor-pointer"
+                >
+                  <span className="material-symbols-outlined text-[20px] leading-none" aria-hidden="true">
+                    play_arrow
+                  </span>
+                  <span className="text-[9px] font-bold leading-none mt-0.5">Play</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="flex-1 bg-[#FAF7F0] flex flex-col justify-between p-5 sm:p-8 md:p-10 overflow-y-auto">
